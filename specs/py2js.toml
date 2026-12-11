@@ -1,0 +1,350 @@
+extends = "py2rs.toml"
+
+[meta]
+name = "py2js"
+version = "0.1.0"
+source_ext = ".pyrs"
+target_ext = ".js"
+description = "Python-like language transpiled to JavaScript (Node.js)"
+
+[emit]
+scope_mode = "function"
+sections = ["declarations", "main"]
+default_section = "main"
+prelude_file = ""
+prelude = """function __py_fmt(v) {
+  if (v === null || v === undefined) return "None";
+  if (typeof v === "boolean") return v ? "True" : "False";
+  if (Array.isArray(v)) return "[" + v.map(x => typeof x === "string" ? "'" + x + "'" : __py_fmt(x)).join(", ") + "]";
+  return String(v);
+}
+function __py_print(...args) { console.log(args.map(__py_fmt).join(" ")); }
+function __py_range(...args) {
+  let start = 0, stop = 0, step = 1;
+  if (args.length === 1) { stop = args[0]; }
+  else if (args.length === 2) { start = args[0]; stop = args[1]; }
+  else { start = args[0]; stop = args[1]; step = args[2]; }
+  const out = [];
+  if (step > 0) { for (let i = start; i < stop; i += step) out.push(i); }
+  else if (step < 0) { for (let i = start; i > stop; i += step) out.push(i); }
+  return out;
+}
+function __py_floordiv(a, b) { return Math.floor(a / b); }
+function __py_mod(a, b) { return ((a % b) + b) % b; }
+function __py_get(c, idx) {
+  if (Array.isArray(c) || typeof c === "string") { return c[idx < 0 ? c.length + idx : idx]; }
+  return c[idx];
+}
+function __py_slice(c, start, stop, step) {
+  const len = c.length;
+  const st = step ?? 1;
+  const norm = (v, def) => {
+    if (v === null || v === undefined) return def;
+    return v < 0 ? Math.max(0, len + v) : Math.min(len, v);
+  };
+  if (st === 1) return c.slice(norm(start, 0), norm(stop, len));
+  const out = [];
+  if (st > 0) {
+    for (let i = norm(start, 0); i < norm(stop, len); i += st) out.push(c[i]);
+  } else {
+    let s = start == null ? len - 1 : (start < 0 ? len + start : Math.min(len - 1, start));
+    let e = stop == null ? -1 : (stop < 0 ? len + stop : stop);
+    for (let i = s; i > e; i += st) if (i >= 0 && i < len) out.push(c[i]);
+  }
+  return typeof c === "string" ? out.join("") : out;
+}
+function __py_truthy(v) {
+  if (Array.isArray(v)) return v.length > 0;
+  if (v && typeof v === "object") return Object.keys(v).length > 0;
+  return Boolean(v);
+}
+function __py_contains(c, item) {
+  if (Array.isArray(c) || typeof c === "string") return c.includes(item);
+  return Object.prototype.hasOwnProperty.call(c, item);
+}"""
+
+file_template = """{{ prelude }}
+
+{{ sections.declarations }}
+
+{{ sections.main }}
+"""
+
+[emit.operators]
+"+" = "({{lhs}} + {{rhs}})"
+"-" = "({{lhs}} - {{rhs}})"
+"*" = "(typeof {{lhs}} === 'string' ? {{lhs}}.repeat({{rhs}}) : ({{lhs}} * {{rhs}}))"
+"/" = "({{lhs}} / {{rhs}})"
+"//" = "__py_floordiv({{lhs}}, {{rhs}})"
+"%" = "__py_mod({{lhs}}, {{rhs}})"
+"**" = "({{lhs}} ** {{rhs}})"
+"==" = "({{lhs}} === {{rhs}})"
+"!=" = "({{lhs}} !== {{rhs}})"
+"<" = "({{lhs}} < {{rhs}})"
+"<=" = "({{lhs}} <= {{rhs}})"
+">" = "({{lhs}} > {{rhs}})"
+">=" = "({{lhs}} >= {{rhs}})"
+"in" = "__py_contains({{rhs}}, {{lhs}})"
+"not in" = "(!__py_contains({{rhs}}, {{lhs}}))"
+"and" = "(__py_truthy({{lhs}}) && __py_truthy({{rhs}}))"
+"or" = "(__py_truthy({{lhs}}) || __py_truthy({{rhs}}))"
+"not" = "(!__py_truthy({{operand}}))"
+
+[emit.builtins]
+print = "__py_print({{args}})"
+"len/1" = "({{0}}).length"
+"range/1" = "__py_range({{0}})"
+"range/2" = "__py_range({{0}}, {{1}})"
+"range/3" = "__py_range({{0}}, {{1}}, {{2}})"
+"abs/1" = "Math.abs({{0}})"
+"sum/1" = "({{0}}).reduce((a, b) => a + b, 0)"
+"min/1" = "Math.min(...({{0}}))"
+"min/2" = "Math.min({{0}}, {{1}})"
+"max/1" = "Math.max(...({{0}}))"
+"max/2" = "Math.max({{0}}, {{1}})"
+"int/1" = "Math.trunc(Number({{0}}))"
+"float/1" = "Number({{0}})"
+"str/1" = "__py_fmt({{0}})"
+"bool/1" = "__py_truthy({{0}})"
+"sorted/1" = "[...({{0}})].sort((a, b) => a - b)"
+"reversed/1" = "[...({{0}})].reverse()"
+"dict/0" = "({})"
+"list/0" = "[]"
+
+[emit.methods]
+"append/1" = "({{receiver}}).push({{0}})"
+"pop/0" = "({{receiver}}).pop()"
+"upper/0" = "({{receiver}}).toUpperCase()"
+"lower/0" = "({{receiver}}).toLowerCase()"
+"strip/0" = "({{receiver}}).trim()"
+"split/0" = "({{receiver}}).trim().split(/\\s+/)"
+"split/1" = "({{receiver}}).split({{0}})"
+"join/1" = "({{0}}).join({{receiver}})"
+"replace/2" = "({{receiver}}).replaceAll({{0}}, {{1}})"
+"startswith/1" = "({{receiver}}).startsWith({{0}})"
+"endswith/1" = "({{receiver}}).endsWith({{0}})"
+"get/2" = "(Object.prototype.hasOwnProperty.call({{receiver}}, {{0}}) ? ({{receiver}})[{{0}}] : ({{1}}))"
+
+[[emit.rules.program]]
+template = "{{ stmts }}"
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+template = """class __cls_{{ name | raw }} {
+{{ init | indent(2) }}
+{{ methods | indent(2) }}
+}
+function {{ name | raw }}(...args) { return new __cls_{{ name | raw }}(...args); }"""
+
+[[emit.rules.init_def]]
+scope = "function"
+define_list = "params"
+template = """constructor({{ params | map("$item.name|raw") | join(", ") }}) {
+  const __self = this;
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.fn_def]]
+when = "in_context(\"class_body\")"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """{{ name | raw }}({{ params | map("$item.name|raw") | join(", ") }}) {
+  const self = this;
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.fn_def]]
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """function {{ name | raw }}({{ params | map("$item.name|raw") | join(", ") }}) {
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.if_stmt]]
+template = """if (__py_truthy({{ cond }})) {
+{{ then | indent(2) }}
+}{{ elifs | join("") }}{{ else_body }}"""
+
+[[emit.rules.elif_clause]]
+template = """ else if (__py_truthy({{ cond }})) {
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.else_clause]]
+template = """ else {
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.while_stmt]]
+template = """while (__py_truthy({{ cond }})) {
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.for_stmt]]
+scope = "push"
+define = "var"
+template = """for (const {{ var | raw }} of ({{ iter }})) {
+{{ body | indent(2) }}
+}"""
+
+[[emit.rules.return_stmt]]
+when = "exists(value)"
+template = "return {{ value }};"
+
+[[emit.rules.return_stmt]]
+template = "return;"
+
+[[emit.rules.break_stmt]]
+template = "break;"
+
+[[emit.rules.continue_stmt]]
+template = "continue;"
+
+[[emit.rules.pass_stmt]]
+template = "/* pass */"
+
+[[emit.rules.typed_assign]]
+when = "not scope.is_defined(name)"
+define = "name"
+template = "let {{ name | raw }} = {{ value }};"
+
+[[emit.rules.typed_assign]]
+template = "{{ name | raw }} = {{ value }};"
+
+[[emit.rules.assign]]
+when = "not scope.is_defined(name)"
+define = "name"
+template = "let {{ name | raw }} = {{ value }};"
+
+[[emit.rules.assign]]
+template = "{{ name | raw }} = {{ value }};"
+
+[[emit.rules.attr_assign]]
+template = "{{ obj | raw }}.{{ attr | raw }} = {{ value }};"
+
+[[emit.rules.index_assign]]
+template = "{{ target | raw }}[{{ index }}] = {{ value }};"
+
+[[emit.rules.aug_assign]]
+when = "op == \"//=\""
+template = "{{ target }} = __py_floordiv({{ target }}, {{ value }});"
+
+[[emit.rules.aug_assign]]
+when = "op == \"%=\""
+template = "{{ target }} = __py_mod({{ target }}, {{ value }});"
+
+[[emit.rules.aug_assign]]
+template = "{{ target }} {{ op | raw }} {{ value }};"
+
+[[emit.rules.attr_target]]
+template = "{{ obj | raw }}.{{ attr | raw }}"
+
+[[emit.rules.expr_stmt]]
+template = "{{ expr }};"
+
+[[emit.rules.BinOp]]
+template = "{{ op | emit_op(lhs, rhs) }}"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"-\""
+template = "(-({{ operand }}))"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"+\""
+template = "(+({{ operand }}))"
+
+[[emit.rules.UnaryOp]]
+template = "{{ op | emit_op(operand) }}"
+
+[[emit.rules.Ternary]]
+template = "(__py_truthy({{ cond }}) ? ({{ then_expr }}) : ({{ else_expr }}))"
+
+[[emit.rules.Call]]
+when = "has_builtin(callee)"
+template = "{{ callee | builtin(args) }}"
+
+[[emit.rules.Call]]
+template = "{{ callee }}({{ args | join(\", \") }})"
+
+[[emit.rules.MethodCall]]
+when = "has_method(name)"
+template = "{{ name | method(receiver, args) }}"
+
+[[emit.rules.MethodCall]]
+template = "({{ receiver }}).{{ name | raw }}({{ args | join(\", \") }})"
+
+[[emit.rules.Attr]]
+template = "({{ object }}).{{ attr | raw }}"
+
+[[emit.rules.Index]]
+template = "__py_get({{ target }}, {{ index }})"
+
+[[emit.rules.Slice]]
+template = "__py_slice({{ target }}, {{ start | default(\"null\") }}, {{ stop | default(\"null\") }}, {{ step | default(\"null\") }})"
+
+[[emit.rules.list_comp]]
+when = "exists(cond)"
+scope = "push"
+define = "var"
+template = "(() => { const __res = []; for (const {{ var | raw }} of ({{ iter }})) { if (__py_truthy({{ cond }})) __res.push({{ body }}); } return __res; })()"
+
+[[emit.rules.list_comp]]
+scope = "push"
+define = "var"
+template = "(() => { const __res = []; for (const {{ var | raw }} of ({{ iter }})) { __res.push({{ body }}); } return __res; })()"
+
+[[emit.rules.list_lit]]
+template = "[{{ items | join(\", \") }}]"
+
+[[emit.rules.dict_lit]]
+when = "is_empty(entries)"
+template = "({})"
+
+[[emit.rules.dict_lit]]
+template = "({ {{ entries | join(\", \") }} })"
+
+[[emit.rules.dict_entry]]
+template = "[{{ key }}]: {{ val }}"
+
+[[emit.rules.FString]]
+when = "is_empty(parts)"
+template = "\"\""
+
+[[emit.rules.FString]]
+template = "`{{ parts | join(\"\") }}`"
+
+[[emit.rules.FStringLit]]
+template = "{{ text | escape_js_template }}"
+
+[[emit.rules.FStringExpr]]
+template = "${__py_fmt({{ expr }})}"
+
+[[emit.rules.str_lit]]
+template = "\"{{ val | raw | escape_str }}\""
+
+[[emit.rules.float_lit]]
+template = "{{ val | raw }}"
+
+[[emit.rules.int_lit]]
+template = "{{ val | raw }}"
+
+[[emit.rules.bool_lit]]
+when = "val == \"True\""
+template = "true"
+
+[[emit.rules.bool_lit]]
+template = "false"
+
+[[emit.rules.none_lit]]
+template = "null"
+
+[[emit.rules.ident_expr]]
+template = "{{ name | raw }}"
+
+[toolchain]
+compile = []
+run = ["node", "{out}"]

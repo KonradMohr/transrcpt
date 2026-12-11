@@ -1,0 +1,70 @@
+{
+  "name": "transrcpt-vscode",
+  "displayName": "transrcpt Language Support & Auto-Corrector",
+  "description": "Live autocomplete, hover, diagnostics, and auto-fix for transrcpt custom languages and TOML specs",
+  "version": "0.1.0",
+  "publisher": "transrcpt",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "pyrs",
+        "aliases": ["PyRS (transrcpt)", "pyrs"],
+        "extensions": [".pyrs"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "transrcpt-lisp",
+        "aliases": ["Transrcpt Lisp", "lisp"],
+        "extensions": [".lisp"]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pyrs",
+        "scopeName": "source.pyrs",
+        "path": "./syntaxes/pyrs.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "transrcpt.fixFile",
+        "title": "transrcpt: Auto-Fix Current File"
+      },
+      {
+        "command": "transrcpt.runFile",
+        "title": "transrcpt: Run Current File"
+      },
+      {
+        "command": "transrcpt.restartLsp",
+        "title": "transrcpt: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "transrcpt",
+      "properties": {
+        "transrcpt.executablePath": {
+          "type": "string",
+          "default": "transrcpt",
+          "description": "Path to the transrcpt executable"
+        },
+        "transrcpt.autoFixOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically apply transrcpt auto-fixes on save for supported files"
+        }
+      }
+    }
+  }
+}

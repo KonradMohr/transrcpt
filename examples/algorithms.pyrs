@@ -1,0 +1,28 @@
+def fib(n: int) -> int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def in_bounds(x: int, lo: int, hi: int) -> bool:
+    return lo <= x < hi
+
+print("fib(10):", fib(10))
+print("bounds(5):", in_bounds(5, 0, 10), "bounds(10):", in_bounds(10, 0, 10))
+print("math:", 2 ** 10, 17 // 5, -7 // 3, -7 % 3, 7 / 2)
+
+nums: list[int] = [1, 2, 3, 4, 5, 6, 7]
+odd_squares: list[int] = [x ** 2 for x in nums if x % 2 == 1]
+print("odd_squares:", odd_squares)
+print("last:", nums[-1], "slice:", nums[1:4], "rev:", nums[::-1])
+print("len/sum/min/max:", len(nums), sum(nums), min(nums), max(nums))
+print("contains 4:", 4 in nums, "not in:", 99 not in nums)
+
+words: list[str] = "alpha,beta,gamma".split(",")
+print("words:", words)
+joined: str = " | ".join(words)
+print("joined:", joined.upper())
+
+scores: dict[str, int] = {"alice": 10, "bob": 25}
+scores["charlie"] = 40
+print("bob:", scores["bob"], "has dave:", "dave" in scores)
+print("get missing:", scores.get("dave", -1))

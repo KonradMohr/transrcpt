@@ -1,0 +1,62 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "PyRS",
+  "scopeName": "source.pyrs",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.number-sign.pyrs",
+      "match": "#.*$"
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.pyrs",
+          "begin": "f?\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.pyrs", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.quoted.single.pyrs",
+          "begin": "f?'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.pyrs", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "name": "keyword.control.pyrs",
+      "match": "\\b(def|class|if|elif|else|while|for|in|return|break|continue|pass|and|or|not|True|False|None)\\b"
+    },
+    "types": {
+      "name": "support.type.pyrs",
+      "match": "\\b(int|float|str|bool|list|dict|Optional)\\b"
+    },
+    "builtins": {
+      "name": "support.function.builtin.pyrs",
+      "match": "\\b(print|len|range|abs|sum|min|max|int|float|str|bool|sorted|reversed|dict|list)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.pyrs",
+      "match": "\\b\\d+(?:\\.\\d+(?:[eE][+-]?\\d+)?)?\\b"
+    },
+    "functions": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.pyrs" }
+      }
+    }
+  }
+}

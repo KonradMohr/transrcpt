@@ -1,0 +1,25 @@
+class Counter:
+    label: str
+    count: int
+
+    def __init__(self, label: str, start: int):
+        self.label = label
+        self.count = start
+
+    def inc(self, amount: int) -> int:
+        self.count += amount
+        return self.count
+
+    def summary(self) -> str:
+        return f"{self.label}: {self.count}"
+
+c: Counter = Counter("hits", 10)
+print(c.summary())
+after: int = c.inc(5)
+print("after inc:", after)
+print(c.summary())
+
+items: list[Counter] = [Counter("a", 1), Counter("b", 2)]
+for item in items:
+    print(item.summary())
+print("second label:", items[1].label)
