@@ -1,0 +1,2524 @@
+[meta]
+name = "copperhead"
+version = "0.8.1"
+source_ext = ".cp"
+target_ext = ".rs"
+description = "Copperhead: 1:1 typed Python by default with opt-in Rust 2024 systems capabilities, lazy runtime, and Cargo crate support"
+
+[lexer]
+block_style = "indent"
+indent_suppress_delimiters = [["(", ")"], ["[", "]"], ["{", "}"]]
+significant_newlines = true
+line_comments = ["#"]
+ident_pattern = "[A-Za-z_][A-Za-z0-9_]*"
+keywords = [
+  "def", "class", "struct", "enum", "trait", "impl", "type", "use", "as", "const",
+  "let", "mut", "move", "dyn", "try",
+  "if", "elif", "else", "match", "case",
+  "while", "loop", "for", "in", "is",
+  "return", "break", "continue", "pass", "assert",
+  "and", "or", "not", "lambda",
+  "True", "False", "None"
+]
+symbols = [
+  "**=", "//=", "<<=", ">>=", "..=", "..", "::",
+  "**", "//", "<<", ">>",
+  "==", "!=", "<=", ">=",
+  "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "->",
+  ":", ";", ",", ".", "(", ")", "[", "]", "{", "}", "=",
+  "+", "-", "*", "/", "%", "<", ">",
+  "&", "|", "^", "~", "!", "@", "`",
+  "&mut"
+]
+
+[[lexer.strings]]
+kind = "FSTRING"
+open = "f\""
+close = "\""
+interpolated = true
+interp_open = "{"
+interp_close = "}"
+
+[[lexer.strings]]
+kind = "FSTRING"
+open = "f'"
+close = "'"
+interpolated = true
+interp_open = "{"
+interp_close = "}"
+
+[[lexer.strings]]
+kind = "SLICE_STRING"
+open = "s\""
+close = "\""
+
+[[lexer.strings]]
+kind = "SLICE_STRING"
+open = "s'"
+close = "'"
+
+[[lexer.strings]]
+kind = "STRING"
+open = "\"\"\""
+close = "\"\"\""
+multiline = true
+
+[[lexer.strings]]
+kind = "STRING"
+open = "'''"
+close = "'''"
+multiline = true
+
+[[lexer.strings]]
+kind = "STRING"
+open = "\""
+close = "\""
+
+[[lexer.strings]]
+kind = "STRING"
+open = "'"
+close = "'"
+
+[[lexer.numbers]]
+kind = "FLOAT"
+pattern = "\\d+\\.\\d+(?:[eE][+-]?\\d+)?"
+
+[[lexer.numbers]]
+kind = "INT"
+pattern = "\\d+"
+
+[grammar]
+entry = "program"
+
+[grammar.rules]
+program          = "stmts:stmt* EOF"
+stmt             = { pattern = "use_stmt | const_stmt | trait_def | impl_trait_def | impl_def | enum_def | tuple_struct_def | class_def | fn_def | if_stmt | match_stmt | while_stmt | loop_stmt | for_iter_tuple_stmt | for_iter_stmt | for_tuple_stmt | for_stmt | return_stmt | break_stmt | continue_stmt | pass_stmt | assert_stmt | let_typed_assign | let_assign | mut_typed_assign | mut_assign | typed_assign | deref_assign | aug_assign | attr_assign | index_assign | assign | expr_stmt", transparent = true }
+block            = { pattern = "NEWLINE INDENT stmts:stmt+ DEDENT", transparent = true }
+
+use_stmt         = "'use' path:use_path alias:use_alias? NEWLINE"
+use_alias        = "'as' name:IDENT"
+use_path         = "head:IDENT rest:use_seg*"
+use_seg          = { pattern = "use_glob | use_group | use_ident", transparent = true }
+use_glob         = "'::' '*'"
+use_group        = "'::' '{' items:sep1(IDENT, ',') '}'"
+use_ident        = "'::' name:IDENT"
+
+const_stmt       = "'const' name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
+
+# General stackable Rust attributes (e.g., @derive(Component, Debug), @require(Transform), @default)
+attr_decl        = "'@' path:type_path args:attr_args? NEWLINE"
+attr_args        = "'(' items:sep_trailing(attr_arg, ',') ')'"
+attr_arg         = { pattern = "attr_kv | attr_call | attr_str | attr_float | attr_int | attr_bool | attr_path", transparent = true }
+attr_kv          = "key:type_path '=' !'=' val:attr_arg"
+attr_call        = "path:type_path '(' items:sep_trailing(attr_arg, ',') ')'"
+attr_str         = "val:STRING"
+attr_float       = "val:FLOAT"
+attr_int         = "val:INT"
+attr_bool        = "val:('True' | 'False')"
+attr_path        = "path:type_path"
+
+generic_params   = "'[' params:sep1(generic_param, ',') ']'"
+generic_param    = { pattern = "lifetime | bounded_tparam | simple_tparam", transparent = true }
+bounded_tparam   = "name:IDENT ':' bounds:sep1(type_bound, '+')"
+simple_tparam    = "name:IDENT"
+type_bound       = "path:type_path args:('[' sep1(type_arg, ',') ']')?"
+lifetime         = "'`' name:IDENT"
+
+trait_def        = "'trait' name:IDENT generics:generic_params? supers:(':' sep1(type_bound, '+'))? ':' NEWLINE INDENT items:trait_item+ DEDENT"
+trait_item       = { pattern = "trait_assoc_type | trait_method_default | trait_method_sig", transparent = true }
+trait_assoc_type = "'type' name:IDENT bounds:(':' sep1(type_bound, '+'))? NEWLINE"
+trait_method_default = "'def' name:IDENT generics:generic_params? '(' params:sep_trailing(method_param, ',') ')' ret:('->' type_expr)? ':' body:block"
+trait_method_sig = "'def' name:IDENT generics:generic_params? '(' params:sep_trailing(method_param, ',') ')' ret:('->' type_expr)? NEWLINE"
+
+impl_trait_def   = "'impl' generics:generic_params? trait_ty:type_expr 'for' target:type_expr ':' NEWLINE INDENT items:impl_item+ DEDENT"
+impl_item        = { pattern = "impl_assoc_type | method_def | pass_stmt", transparent = true }
+impl_assoc_type  = "'type' name:IDENT '=' !'=' ty:type_expr NEWLINE"
+impl_def         = "'impl' generics:generic_params? target:type_expr ':' NEWLINE INDENT methods:method_def+ DEDENT"
+
+enum_def         = "attrs:attr_decl* 'enum' name:IDENT generics:generic_params? ':' NEWLINE INDENT variants:enum_variant+ DEDENT"
+enum_variant     = { pattern = "tuple_variant | unit_variant", transparent = true }
+tuple_variant    = "attrs:attr_decl* name:IDENT '(' fields:sep1(type_expr, ',') ')' NEWLINE"
+unit_variant     = "attrs:attr_decl* name:IDENT NEWLINE"
+
+# Tuple/newtype structs (e.g., struct Velocity(Vec2))
+tuple_struct_def = "attrs:attr_decl* ('class' | 'struct') name:IDENT generics:generic_params? '(' fields:sep1(type_expr, ',') ')' NEWLINE"
+
+# Supports empty marker structs via optional pass_stmt
+class_def        = "attrs:attr_decl* ('class' | 'struct') name:IDENT generics:generic_params? ':' NEWLINE INDENT body_pass:pass_stmt? fields:field_decl* init:init_def? methods:method_def* DEDENT"
+field_decl       = "name:IDENT ':' ty:type_expr NEWLINE"
+init_def         = "'def' '__init__' '(' params:sep_trailing(init_param, ',') ')' ':' body:block"
+init_param       = { pattern = "param | self_param", transparent = true }
+self_param       = "name:'self'"
+
+method_def       = "'def' name:IDENT generics:generic_params? '(' params:sep_trailing(method_param, ',') ')' ret:('->' type_expr)? ':' body:block"
+method_param     = { pattern = "ref_mut_self_short | ref_mut_self | ref_self | move_self | param | py_self", transparent = true }
+ref_mut_self_short = "'&mut' 'self'"
+ref_mut_self     = "'&' 'mut' 'self'"
+ref_self         = "'&' 'self'"
+move_self        = "'move' 'self'"
+py_self          = "'self'"
+
+fn_def           = "attrs:attr_decl* 'def' name:IDENT generics:generic_params? '(' params:sep_trailing(param, ',') ')' ret:('->' type_expr)? ':' body:block"
+param            = "name:IDENT ':' ty:type_expr"
+
+if_stmt          = "'if' cond:expr ':' then:block elifs:elif_clause* else_body:else_clause?"
+elif_clause      = "'elif' cond:expr ':' body:block"
+else_clause      = "'else' ':' body:block"
+
+match_stmt       = "'match' subject:expr ':' NEWLINE INDENT arms:case_arm+ DEDENT"
+case_arm         = "'case' pat:pattern guard:('if' expr)? ':' body:block"
+
+while_stmt       = "'while' cond:expr ':' body:block"
+loop_stmt        = "'loop' ':' body:block"
+# Raw Rust IntoIterator loops via `in move <expr>:` (e.g., query.iter_mut())
+for_iter_tuple_stmt = "'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' 'move' iter:expr ':' body:block"
+for_iter_stmt    = "'for' var:IDENT 'in' 'move' iter:expr ':' body:block"
+for_tuple_stmt   = "'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' iter:expr ':' body:block"
+for_stmt         = "'for' var:IDENT 'in' iter:expr ':' body:block"
+
+return_stmt      = "'return' value:expr? NEWLINE"
+break_stmt       = "'break' value:expr? NEWLINE"
+continue_stmt    = "'continue' NEWLINE"
+pass_stmt        = "'pass' NEWLINE"
+assert_stmt      = "'assert' cond:expr msg:(',' expr)? NEWLINE"
+
+pattern          = { pattern = "or_pattern", transparent = true }
+or_pattern       = "alts:sep1(atom_pattern, '|')"
+atom_pattern     = { pattern = "path_variant_pat | variant_pat | path_pat | tuple_pat | range_pat | neg_int_pat | lit_pat | wildcard_pat | mut_bind_pat | bind_pat", transparent = true }
+path_variant_pat = "head:IDENT '::' tail:sep1(IDENT, '::') '(' args:sep(pattern, ',') ')'"
+variant_pat      = "name:IDENT '(' args:sep(pattern, ',') ')'"
+path_pat         = "head:IDENT '::' tail:sep1(IDENT, '::')"
+tuple_pat        = "'(' first:pattern ',' rest:sep_trailing(pattern, ',') ')'"
+range_pat        = "start:pat_bound op:('..=' | '..') end:pat_bound"
+pat_bound        = { pattern = "neg_int_pat | int_lit", transparent = true }
+neg_int_pat      = "'-' val:INT"
+pat_str_lit      = "val:STRING"
+lit_pat          = { pattern = "pat_str_lit | float_lit | int_lit | bool_lit | none_lit", transparent = true }
+wildcard_pat     = "'_'"
+mut_bind_pat     = "'mut' name:IDENT"
+bind_pat         = "name:IDENT"
+
+let_typed_assign = "'let' is_mut:'mut'? name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
+let_assign       = "'let' is_mut:'mut'? name:IDENT '=' !'=' value:expr NEWLINE"
+mut_typed_assign = "'mut' name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
+mut_assign       = "'mut' name:IDENT '=' !'=' value:expr NEWLINE"
+typed_assign     = "name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
+deref_assign     = "'*' target:aug_target '=' !'=' value:expr NEWLINE"
+aug_assign       = "target:aug_target op:('+=' | '-=' | '*=' | '/=' | '//=' | '%=' | '**=' | '<<=' | '>>=' | '&=' | '|=' | '^=') value:expr NEWLINE"
+aug_target       = { pattern = "attr_chain | ident_expr", transparent = true }
+attr_chain       = "head:IDENT '.' tail:sep1(IDENT, '.')"
+attr_assign      = "target:attr_chain '=' !'=' value:expr NEWLINE"
+index_assign     = "target:aug_target '[' index:expr ']' '=' !'=' value:expr NEWLINE"
+assign           = "name:IDENT '=' !'=' value:expr NEWLINE"
+expr_stmt        = "expr:expr NEWLINE"
+type_expr        = { pattern = "ref_mut_type_short | ref_mut_type | ref_type | array_type | slice_type | unit_type | tuple_type | dyn_type | path_generic_type | generic_type | none_type | path_type | simple_type", transparent = true }
+ref_mut_type_short = "'&mut' inner:type_expr"
+ref_mut_type     = "'&' lt:lifetime? 'mut' inner:type_expr"
+ref_type         = "'&' lt:lifetime? inner:type_expr"
+array_type       = "'[' inner:type_expr ';' len:INT ']'"
+slice_type       = "'[' inner:type_expr ']'"
+unit_type        = "'(' ')'"
+tuple_type       = "'(' first:type_expr ',' rest:sep_trailing(type_expr, ',') ')'"
+dyn_type         = "'dyn' bound:type_bound"
+path_generic_type = "head:IDENT '::' tail:sep1(IDENT, '::') '[' args:sep1(type_arg, ',') ']'"
+generic_type     = "name:IDENT '[' args:sep1(type_arg, ',') ']'"
+none_type        = "name:'None'"
+path_type        = "head:IDENT '::' tail:sep1(IDENT, '::')"
+simple_type      = "name:IDENT"
+type_path        = { pattern = "path_type | simple_type", transparent = true }
+type_arg         = { pattern = "lifetime | type_expr", transparent = true }
+
+lambda_expr      = "'lambda' is_move:'move'? params:sep_trailing(lambda_param, ',') ':' body:expr"
+lambda_param     = "name:IDENT ty:(':' type_expr)?"
+list_comp_tuple  = "'[' body:expr 'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' iter:expr cond:('if' expr)? ']'"
+list_comp        = "'[' body:expr 'for' var:IDENT 'in' iter:expr cond:('if' expr)? ']'"
+dict_comp_tuple  = "'{' key:expr ':' val:expr 'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' iter:expr cond:('if' expr)? '}'"
+dict_comp        = "'{' key:expr ':' val:expr 'for' var:IDENT 'in' iter:expr cond:('if' expr)? '}'"
+list_lit         = "'[' items:sep_trailing(expr, ',') ']'"
+dict_lit         = "'{' entries:sep_trailing(dict_entry, ',') '}'"
+dict_entry       = "key:expr ':' val:expr"
+unit_lit         = "'(' ')'"
+tuple_lit        = "'(' first:expr ',' rest:sep_trailing(expr, ',') ')'"
+paren_expr       = { pattern = "'(' inner:expr ')'", transparent = true }
+fstring_lit      = { pattern = "val:FSTRING", transparent = true }
+slice_str_lit    = "val:SLICE_STRING"
+str_lit          = "val:STRING"
+float_lit        = "val:FLOAT"
+int_lit          = "val:INT"
+bool_lit         = "val:('True' | 'False')"
+none_lit         = "val:'None'"
+
+# Rust macro invocations (e.g., info!(s"score: {}", score), format!(s"{:?}", x))
+macro_call       = "path:type_path '!' '(' args:sep_trailing(expr, ',') ')'"
+
+# Turbofish method path (e.g., app.init_resource::[Score]())
+turbofish_method = "head:IDENT chain:attr_seg+ '::' '[' args:sep1(type_arg, ',') ']'"
+attr_seg         = "'.' name:IDENT"
+
+# Struct literals with optional ..default() spread
+struct_lit       = "path:type_path '{' fields:sep_trailing(struct_field, ',') spread:struct_spread? '}'"
+struct_field     = { pattern = "struct_field_kv | struct_field_shorthand", transparent = true }
+struct_field_kv  = "name:IDENT ':' value:expr"
+struct_field_shorthand = "name:IDENT"
+struct_spread    = "'..' value:expr"
+
+# Path expressions with optional turbofish segments (e.g., Vec::[f32]::new())
+path_expr        = "head:IDENT segs:path_seg+"
+path_seg         = { pattern = "turbofish_seg | ident_seg", transparent = true }
+turbofish_seg    = "'::' '[' args:sep1(type_arg, ',') ']'"
+ident_seg        = "'::' name:IDENT"
+ident_expr       = { pattern = "name:IDENT", transparent = true }
+
+[grammar.expressions]
+rule_name = "expr"
+atoms = [
+  "lambda_expr",
+  "list_comp_tuple",
+  "list_comp",
+  "dict_comp_tuple",
+  "dict_comp",
+  "list_lit",
+  "dict_lit",
+  "unit_lit",
+  "tuple_lit",
+  "paren_expr",
+  "fstring_lit",
+  "slice_str_lit",
+  "str_lit",
+  "float_lit",
+  "int_lit",
+  "bool_lit",
+  "none_lit",
+  "macro_call",
+  "turbofish_method",
+  "struct_lit",
+  "path_expr",
+  "ident_expr",
+]
+prefix = [
+  { op = "&mut", prec = 85, node = "UnaryOp" },
+  { op = "&",    prec = 85, node = "UnaryOp" },
+  { op = "*",    prec = 85, node = "UnaryOp" },
+  { op = "move", prec = 85, node = "UnaryOp" },
+  { op = "-",    prec = 85, node = "UnaryOp" },
+  { op = "+",    prec = 85, node = "UnaryOp" },
+  { op = "~",    prec = 85, node = "UnaryOp" },
+  { op = "try",  prec = 45, node = "UnaryOp" },
+  { op = "not",  prec = 35, node = "UnaryOp" },
+]
+infix = [
+  { op = "**",  prec = 90, assoc = "right", node = "BinOp" },
+  { op = "*",   prec = 80, assoc = "left",  node = "BinOp" },
+  { op = "/",   prec = 80, assoc = "left",  node = "BinOp" },
+  { op = "//",  prec = 80, assoc = "left",  node = "BinOp" },
+  { op = "%",   prec = 80, assoc = "left",  node = "BinOp" },
+  { op = "+",   prec = 70, assoc = "left",  node = "BinOp" },
+  { op = "-",   prec = 70, assoc = "left",  node = "BinOp" },
+  { op = "<<",  prec = 65, assoc = "left",  node = "BinOp" },
+  { op = ">>",  prec = 65, assoc = "left",  node = "BinOp" },
+  { op = "&",   prec = 60, assoc = "left",  node = "BinOp" },
+  { op = "^",   prec = 55, assoc = "left",  node = "BinOp" },
+  { op = "|",   prec = 50, assoc = "left",  node = "BinOp" },
+  { op = "..=", prec = 42, assoc = "left",  node = "BinOp" },
+  { op = "..",  prec = 42, assoc = "left",  node = "BinOp" },
+  { op = "and", prec = 30, assoc = "left",  node = "BinOp" },
+  { op = "or",  prec = 20, assoc = "left",  node = "BinOp" },
+]
+chained_comparisons = { ops = ["==", "!=", "<=", ">=", "<", ">", "not in", "in", "is not", "is"], prec = 40, node = "CompareChain" }
+postfix = [
+  { kind = "method_call", prec = 95, op = ".", open = "(", close = ")", sep = ",", node = "MethodCall" },
+  { kind = "attr",        prec = 95, op = ".", node = "Attr" },
+  { kind = "call",        prec = 95, open = "(", close = ")", sep = ",", node = "Call" },
+  { kind = "slice",       prec = 95, open = "[", close = "]", sep = ":", node = "Slice" },
+  { kind = "index",       prec = 95, open = "[", close = "]", node = "Index" },
+]
+ternary = { style = "python", op1 = "if", op2 = "else", prec = 10, node = "Ternary" }
+
+[[transforms]]
+kind = "desugar_chain"
+target_node = "CompareChain"
+combine_op = "and"
+bin_node = "BinOp"
+
+[[transforms]]
+kind = "strip_first_param"
+target_node = "init_def"
+param_field = "params"
+name_field = "name"
+param_name = "self"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "init_def"
+from = "self"
+to = "__self"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "gen"
+to = "r#gen"
+
+[emit]
+scope_mode = "block"
+sections = ["imports", "prelude", "declarations", "main"]
+default_section = "main"
+prelude = """use std::collections::HashMap;
+use std::hash::Hash;
+
+macro_rules! cp_move {
+    ($e:expr) => { $e };
+}
+
+macro_rules! cp_arg {
+    (&mut $e:expr) => { &mut $e };
+    (&$e:expr) => { &$e };
+    (None) => { None };
+    (()) => { () };
+    (Some($e:expr)) => { Some($e) };
+    (Ok($e:expr)) => { Ok($e) };
+    (Err($e:expr)) => { Err($e) };
+    (cp_move!($e:expr)) => { $e };
+    (($e:expr)?) => { ($e)? };
+    (($first:expr, $($rest:expr),* $(,)?)) => { ($first, $($rest),*) };
+    ($e:expr) => { ($e).clone() };
+}
+
+pub trait PyDisplay {
+    fn py_fmt(&self) -> String;
+    fn py_repr(&self) -> String {
+        self.py_fmt()
+    }
+}
+
+impl PyDisplay for i64 { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for i32 { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for u8 { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for u32 { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for u64 { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for usize { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for f32 { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for char { fn py_fmt(&self) -> String { self.to_string() } }
+impl PyDisplay for () { fn py_fmt(&self) -> String { "None".to_string() } }
+
+impl PyDisplay for f64 {
+    fn py_fmt(&self) -> String {
+        if self.fract() == 0.0 && self.is_finite() {
+            format!("{:.1}", self)
+        } else {
+            self.to_string()
+        }
+    }
+}
+
+impl PyDisplay for bool {
+    fn py_fmt(&self) -> String {
+        if *self { "True".to_string() } else { "False".to_string() }
+    }
+}
+
+impl PyDisplay for String {
+    fn py_fmt(&self) -> String { self.clone() }
+    fn py_repr(&self) -> String { format!("'{}'", self) }
+}
+
+impl PyDisplay for str {
+    fn py_fmt(&self) -> String { self.to_string() }
+    fn py_repr(&self) -> String { format!("'{}'", self) }
+}
+
+impl<T: PyDisplay + ?Sized> PyDisplay for &T {
+    fn py_fmt(&self) -> String { (**self).py_fmt() }
+    fn py_repr(&self) -> String { (**self).py_repr() }
+}
+
+impl<T: PyDisplay + ?Sized> PyDisplay for &mut T {
+    fn py_fmt(&self) -> String { (**self).py_fmt() }
+    fn py_repr(&self) -> String { (**self).py_repr() }
+}
+
+impl<T: PyDisplay> PyDisplay for [T] {
+    fn py_fmt(&self) -> String {
+        let items: Vec<String> = self.iter().map(|x| x.py_repr()).collect();
+        format!("[{}]", items.join(", "))
+    }
+}
+
+impl<T: PyDisplay> PyDisplay for Vec<T> {
+    fn py_fmt(&self) -> String { self.as_slice().py_fmt() }
+}
+
+impl<T: PyDisplay> PyDisplay for Option<T> {
+    fn py_fmt(&self) -> String {
+        match self {
+            Some(v) => v.py_fmt(),
+            None => "None".to_string(),
+        }
+    }
+    fn py_repr(&self) -> String {
+        match self {
+            Some(v) => v.py_repr(),
+            None => "None".to_string(),
+        }
+    }
+}
+
+impl<T: PyDisplay, E: PyDisplay> PyDisplay for Result<T, E> {
+    fn py_fmt(&self) -> String {
+        match self {
+            Ok(v) => format!("Ok({})", v.py_repr()),
+            Err(e) => format!("Err({})", e.py_repr()),
+        }
+    }
+}
+
+impl<K: PyDisplay, V: PyDisplay> PyDisplay for HashMap<K, V> {
+    fn py_fmt(&self) -> String {
+        let items: Vec<String> = self
+            .iter()
+            .map(|(k, v)| format!("{}: {}", k.py_repr(), v.py_repr()))
+            .collect();
+        format!("{{{}}}", items.join(", "))
+    }
+}
+
+impl<A: PyDisplay, B: PyDisplay> PyDisplay for (A, B) {
+    fn py_fmt(&self) -> String {
+        format!("({}, {})", self.0.py_repr(), self.1.py_repr())
+    }
+}
+
+impl<A: PyDisplay, B: PyDisplay, C: PyDisplay> PyDisplay for (A, B, C) {
+    fn py_fmt(&self) -> String {
+        format!("({}, {}, {})", self.0.py_repr(), self.1.py_repr(), self.2.py_repr())
+    }
+}
+
+pub fn py_fmt<T: PyDisplay + ?Sized>(v: &T) -> String {
+    v.py_fmt()
+}
+
+macro_rules! py_print {
+    () => {
+        println!();
+    };
+    ($($arg:expr),+ $(,)?) => {
+        {
+            let parts: Vec<String> = vec![$(py_fmt(&($arg))),+];
+            println!("{}", parts.join(" "));
+        }
+    };
+}
+
+pub trait PyTruthy {
+    fn py_truthy(&self) -> bool;
+}
+
+impl PyTruthy for bool { fn py_truthy(&self) -> bool { *self } }
+impl PyTruthy for () { fn py_truthy(&self) -> bool { false } }
+impl PyTruthy for i64 { fn py_truthy(&self) -> bool { *self != 0 } }
+impl PyTruthy for i32 { fn py_truthy(&self) -> bool { *self != 0 } }
+impl PyTruthy for u8 { fn py_truthy(&self) -> bool { *self != 0 } }
+impl PyTruthy for u32 { fn py_truthy(&self) -> bool { *self != 0 } }
+impl PyTruthy for u64 { fn py_truthy(&self) -> bool { *self != 0 } }
+impl PyTruthy for usize { fn py_truthy(&self) -> bool { *self != 0 } }
+impl PyTruthy for f64 { fn py_truthy(&self) -> bool { *self != 0.0 } }
+impl PyTruthy for f32 { fn py_truthy(&self) -> bool { *self != 0.0 } }
+impl PyTruthy for str { fn py_truthy(&self) -> bool { !self.is_empty() } }
+impl PyTruthy for String { fn py_truthy(&self) -> bool { !self.is_empty() } }
+impl<T> PyTruthy for [T] { fn py_truthy(&self) -> bool { !self.is_empty() } }
+impl<T> PyTruthy for Vec<T> { fn py_truthy(&self) -> bool { !self.is_empty() } }
+impl<K, V> PyTruthy for HashMap<K, V> { fn py_truthy(&self) -> bool { !self.is_empty() } }
+impl<T> PyTruthy for Option<T> { fn py_truthy(&self) -> bool { self.is_some() } }
+impl<T, E> PyTruthy for Result<T, E> { fn py_truthy(&self) -> bool { self.is_ok() } }
+impl<T: PyTruthy + ?Sized> PyTruthy for &T { fn py_truthy(&self) -> bool { (**self).py_truthy() } }
+impl<T: PyTruthy + ?Sized> PyTruthy for &mut T { fn py_truthy(&self) -> bool { (**self).py_truthy() } }
+
+pub fn py_truthy<T: PyTruthy + ?Sized>(v: &T) -> bool {
+    v.py_truthy()
+}
+
+pub trait PyLen {
+    fn py_len(&self) -> i64;
+}
+
+impl PyLen for str { fn py_len(&self) -> i64 { self.chars().count() as i64 } }
+impl PyLen for String { fn py_len(&self) -> i64 { self.chars().count() as i64 } }
+impl<T> PyLen for [T] { fn py_len(&self) -> i64 { self.len() as i64 } }
+impl<T> PyLen for Vec<T> { fn py_len(&self) -> i64 { self.len() as i64 } }
+impl<K, V> PyLen for HashMap<K, V> { fn py_len(&self) -> i64 { self.len() as i64 } }
+impl<T: PyLen + ?Sized> PyLen for &T { fn py_len(&self) -> i64 { (**self).py_len() } }
+impl<T: PyLen + ?Sized> PyLen for &mut T { fn py_len(&self) -> i64 { (**self).py_len() } }
+
+pub fn py_len<T: PyLen + ?Sized>(v: &T) -> i64 {
+    v.py_len()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CpRange {
+    pub start: i64,
+    pub stop: i64,
+    pub step: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct CpRangeIter {
+    current: i64,
+    stop: i64,
+    step: i64,
+}
+
+impl Iterator for CpRangeIter {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> {
+        if (self.step > 0 && self.current < self.stop)
+            || (self.step < 0 && self.current > self.stop)
+        {
+            let val = self.current;
+            self.current = self.current.saturating_add(self.step);
+            Some(val)
+        } else {
+            None
+        }
+    }
+}
+
+impl PyLen for CpRange {
+    fn py_len(&self) -> i64 {
+        if self.step > 0 && self.start < self.stop {
+            (((self.stop as i128) - (self.start as i128) - 1) / (self.step as i128) + 1) as i64
+        } else if self.step < 0 && self.start > self.stop {
+            (((self.start as i128) - (self.stop as i128) - 1) / (-(self.step as i128)) + 1) as i64
+        } else {
+            0
+        }
+    }
+}
+
+impl PyTruthy for CpRange {
+    fn py_truthy(&self) -> bool {
+        self.py_len() > 0
+    }
+}
+
+impl PyDisplay for CpRange {
+    fn py_fmt(&self) -> String {
+        if self.step == 1 {
+            format!("range({}, {})", self.start, self.stop)
+        } else {
+            format!("range({}, {}, {})", self.start, self.stop, self.step)
+        }
+    }
+}
+
+impl PyContains<i64> for CpRange {
+    fn py_contains(&self, item: &i64) -> bool {
+        if self.step > 0 {
+            *item >= self.start
+                && *item < self.stop
+                && ((*item as i128 - self.start as i128) % (self.step as i128) == 0)
+        } else {
+            *item <= self.start
+                && *item > self.stop
+                && ((self.start as i128 - *item as i128) % (-(self.step as i128)) == 0)
+        }
+    }
+}
+
+impl PyGet<i64> for CpRange {
+    type Output = i64;
+    fn py_get(&self, idx: i64) -> i64 {
+        let n = self.py_len();
+        let i = if idx < 0 { n + idx } else { idx };
+        if i < 0 || i >= n {
+            panic!("IndexError: range object index out of range");
+        }
+        self.start + i * self.step
+    }
+}
+
+pub fn py_range1(stop: i64) -> CpRange {
+    CpRange { start: 0, stop, step: 1 }
+}
+
+pub fn py_range2(start: i64, stop: i64) -> CpRange {
+    CpRange { start, stop, step: 1 }
+}
+
+pub fn py_range3(start: i64, stop: i64, step: i64) -> CpRange {
+    assert!(step != 0, "ValueError: range() arg 3 must not be zero");
+    CpRange { start, stop, step }
+}
+
+pub struct CpStrChars<'a>(std::str::Chars<'a>);
+
+impl<'a> Iterator for CpStrChars<'a> {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        self.0.next().map(|c| c.to_string())
+    }
+}
+
+pub trait PyIter {
+    type Item;
+    type Iter<'a>: Iterator<Item = Self::Item>
+    where
+        Self: 'a;
+    fn py_iter(&self) -> Self::Iter<'_>;
+}
+
+impl<T: Clone> PyIter for [T] {
+    type Item = T;
+    type Iter<'a> = std::iter::Cloned<std::slice::Iter<'a, T>>
+    where
+        T: 'a;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        self.iter().cloned()
+    }
+}
+
+impl<T: Clone> PyIter for Vec<T> {
+    type Item = T;
+    type Iter<'a> = std::iter::Cloned<std::slice::Iter<'a, T>>
+    where
+        T: 'a;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        self.iter().cloned()
+    }
+}
+
+impl PyIter for str {
+    type Item = String;
+    type Iter<'a> = CpStrChars<'a>;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        CpStrChars(self.chars())
+    }
+}
+
+impl PyIter for String {
+    type Item = String;
+    type Iter<'a> = CpStrChars<'a>;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        CpStrChars(self.chars())
+    }
+}
+
+impl<K: Clone, V> PyIter for HashMap<K, V> {
+    type Item = K;
+    type Iter<'a> = std::iter::Cloned<std::collections::hash_map::Keys<'a, K, V>>
+    where
+        K: 'a,
+        V: 'a;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        self.keys().cloned()
+    }
+}
+
+impl PyIter for CpRange {
+    type Item = i64;
+    type Iter<'a> = CpRangeIter;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        CpRangeIter {
+            current: self.start,
+            stop: self.stop,
+            step: self.step,
+        }
+    }
+}
+
+impl PyIter for std::ops::Range<i64> {
+    type Item = i64;
+    type Iter<'a> = std::ops::Range<i64>;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        self.clone()
+    }
+}
+
+impl PyIter for std::ops::RangeInclusive<i64> {
+    type Item = i64;
+    type Iter<'a> = std::ops::RangeInclusive<i64>;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        self.clone()
+    }
+}
+
+impl<T: PyIter + ?Sized> PyIter for &T {
+    type Item = T::Item;
+    type Iter<'a> = T::Iter<'a>
+    where
+        Self: 'a;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        (**self).py_iter()
+    }
+}
+
+impl<T: PyIter + ?Sized> PyIter for &mut T {
+    type Item = T::Item;
+    type Iter<'a> = T::Iter<'a>
+    where
+        Self: 'a;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        (**self).py_iter()
+    }
+}
+
+pub fn py_iter<C: PyIter + ?Sized>(c: &C) -> C::Iter<'_> {
+    c.py_iter()
+}
+
+pub trait PyGet<K> {
+    type Output;
+    fn py_get(&self, key: K) -> Self::Output;
+}
+
+impl<T: Clone> PyGet<i64> for [T] {
+    type Output = T;
+    fn py_get(&self, idx: i64) -> T {
+        let n = self.len() as i64;
+        let i = if idx < 0 { n + idx } else { idx };
+        self[i as usize].clone()
+    }
+}
+
+impl<T: Clone> PyGet<i64> for Vec<T> {
+    type Output = T;
+    fn py_get(&self, idx: i64) -> T {
+        self.as_slice().py_get(idx)
+    }
+}
+
+impl PyGet<i64> for str {
+    type Output = String;
+    fn py_get(&self, idx: i64) -> String {
+        let ch = if idx >= 0 {
+            self.chars().nth(idx as usize)
+        } else {
+            self.chars().rev().nth((-idx - 1) as usize)
+        };
+        ch.expect("IndexError: string index out of range").to_string()
+    }
+}
+
+impl PyGet<i64> for String {
+    type Output = String;
+    fn py_get(&self, idx: i64) -> String {
+        self.as_str().py_get(idx)
+    }
+}
+
+impl<K: Eq + Hash, V: Clone> PyGet<K> for HashMap<K, V> {
+    type Output = V;
+    fn py_get(&self, key: K) -> V {
+        self.get(&key).expect("KeyError").clone()
+    }
+}
+
+impl<C: PyGet<K> + ?Sized, K> PyGet<K> for &C {
+    type Output = C::Output;
+    fn py_get(&self, key: K) -> C::Output { (**self).py_get(key) }
+}
+
+impl<C: PyGet<K> + ?Sized, K> PyGet<K> for &mut C {
+    type Output = C::Output;
+    fn py_get(&self, key: K) -> C::Output { (**self).py_get(key) }
+}
+
+pub fn py_get<C: PyGet<K> + ?Sized, K>(c: &C, key: K) -> C::Output {
+    c.py_get(key)
+}
+
+pub trait PySet<K, V> {
+    fn py_set(&mut self, key: K, val: V);
+}
+
+impl<T> PySet<i64, T> for [T] {
+    fn py_set(&mut self, idx: i64, val: T) {
+        let n = self.len() as i64;
+        let i = if idx < 0 { n + idx } else { idx };
+        self[i as usize] = val;
+    }
+}
+
+impl<T> PySet<i64, T> for Vec<T> {
+    fn py_set(&mut self, idx: i64, val: T) {
+        self.as_mut_slice().py_set(idx, val);
+    }
+}
+
+impl<K: Eq + Hash, V> PySet<K, V> for HashMap<K, V> {
+    fn py_set(&mut self, key: K, val: V) {
+        self.insert(key, val);
+    }
+}
+
+impl<C: PySet<K, V> + ?Sized, K, V> PySet<K, V> for &mut C {
+    fn py_set(&mut self, key: K, val: V) { (**self).py_set(key, val); }
+}
+
+pub fn py_set<C: PySet<K, V> + ?Sized, K, V>(c: &mut C, key: K, val: V) {
+    c.py_set(key, val);
+}
+
+pub trait PySlice {
+    type Output;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Self::Output;
+}
+
+fn normalize_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) -> Vec<usize> {
+    let mut out = Vec::new();
+    if step == 0 {
+        panic!("slice step cannot be zero");
+    }
+    let clamp = |v: i64, lo: i64, hi: i64| v.max(lo).min(hi);
+    if step > 0 {
+        let mut s = start.unwrap_or(0);
+        if s < 0 { s += len; }
+        s = clamp(s, 0, len);
+        let mut e = stop.unwrap_or(len);
+        if e < 0 { e += len; }
+        e = clamp(e, 0, len);
+        let mut i = s;
+        while i < e {
+            out.push(i as usize);
+            i += step;
+        }
+    } else {
+        let mut s = start.unwrap_or(len - 1);
+        if s < 0 { s += len; }
+        s = clamp(s, -1, len - 1);
+        let mut e = stop.unwrap_or(-len - 1);
+        if e < 0 { e += len; }
+        e = clamp(e, -1, len - 1);
+        let mut i = s;
+        while i > e {
+            if i >= 0 && i < len {
+                out.push(i as usize);
+            }
+            i += step;
+        }
+    }
+    out
+}
+
+impl<T: Clone> PySlice for [T] {
+    type Output = Vec<T>;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Vec<T> {
+        let indices = normalize_slice_bounds(self.len() as i64, start, stop, step.unwrap_or(1));
+        indices.into_iter().map(|i| self[i].clone()).collect()
+    }
+}
+
+impl<T: Clone> PySlice for Vec<T> {
+    type Output = Vec<T>;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Vec<T> {
+        self.as_slice().py_slice(start, stop, step)
+    }
+}
+
+impl PySlice for str {
+    type Output = String;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> String {
+        let chars: Vec<char> = self.chars().collect();
+        let indices = normalize_slice_bounds(chars.len() as i64, start, stop, step.unwrap_or(1));
+        indices.into_iter().map(|i| chars[i]).collect()
+    }
+}
+
+impl PySlice for String {
+    type Output = String;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> String {
+        self.as_str().py_slice(start, stop, step)
+    }
+}
+
+impl<T: PySlice + ?Sized> PySlice for &T {
+    type Output = T::Output;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> T::Output {
+        (**self).py_slice(start, stop, step)
+    }
+}
+
+impl<T: PySlice + ?Sized> PySlice for &mut T {
+    type Output = T::Output;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> T::Output {
+        (**self).py_slice(start, stop, step)
+    }
+}
+
+pub fn py_slice<T: PySlice + ?Sized>(c: &T, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> T::Output {
+    c.py_slice(start, stop, step)
+}
+
+pub trait PyContains<T> {
+    fn py_contains(&self, item: &T) -> bool;
+}
+
+impl<T: PartialEq> PyContains<T> for [T] {
+    fn py_contains(&self, item: &T) -> bool { self.contains(item) }
+}
+
+impl<T: PartialEq> PyContains<T> for Vec<T> {
+    fn py_contains(&self, item: &T) -> bool { self.contains(item) }
+}
+
+impl PyContains<String> for str {
+    fn py_contains(&self, item: &String) -> bool { self.contains(item.as_str()) }
+}
+
+impl PyContains<&str> for str {
+    fn py_contains(&self, item: &&str) -> bool { self.contains(*item) }
+}
+
+impl PyContains<String> for String {
+    fn py_contains(&self, item: &String) -> bool { self.contains(item.as_str()) }
+}
+
+impl PyContains<&str> for String {
+    fn py_contains(&self, item: &&str) -> bool { self.contains(*item) }
+}
+
+impl<K: Eq + Hash, V> PyContains<K> for HashMap<K, V> {
+    fn py_contains(&self, key: &K) -> bool { self.contains_key(key) }
+}
+
+impl<C: PyContains<T> + ?Sized, T> PyContains<T> for &C {
+    fn py_contains(&self, item: &T) -> bool { (**self).py_contains(item) }
+}
+
+impl<C: PyContains<T> + ?Sized, T> PyContains<T> for &mut C {
+    fn py_contains(&self, item: &T) -> bool { (**self).py_contains(item) }
+}
+
+pub fn py_contains<C: PyContains<T> + ?Sized, T>(c: &C, item: &T) -> bool {
+    c.py_contains(item)
+}
+
+pub trait PyAdd<Rhs = Self> { type Output; fn py_add(self, rhs: Rhs) -> Self::Output; }
+impl PyAdd for i64 { type Output = i64; fn py_add(self, rhs: i64) -> i64 { self + rhs } }
+impl PyAdd for f64 { type Output = f64; fn py_add(self, rhs: f64) -> f64 { self + rhs } }
+impl PyAdd<f64> for i64 { type Output = f64; fn py_add(self, rhs: f64) -> f64 { (self as f64) + rhs } }
+impl PyAdd<i64> for f64 { type Output = f64; fn py_add(self, rhs: i64) -> f64 { self + (rhs as f64) } }
+impl PyAdd for i32 { type Output = i32; fn py_add(self, rhs: i32) -> i32 { self + rhs } }
+impl PyAdd for u8 { type Output = u8; fn py_add(self, rhs: u8) -> u8 { self + rhs } }
+impl PyAdd for u32 { type Output = u32; fn py_add(self, rhs: u32) -> u32 { self + rhs } }
+impl PyAdd for u64 { type Output = u64; fn py_add(self, rhs: u64) -> u64 { self + rhs } }
+impl PyAdd for usize { type Output = usize; fn py_add(self, rhs: usize) -> usize { self + rhs } }
+impl PyAdd for f32 { type Output = f32; fn py_add(self, rhs: f32) -> f32 { self + rhs } }
+impl PyAdd for String {
+    type Output = String;
+    fn py_add(mut self, rhs: String) -> String { self.push_str(&rhs); self }
+}
+impl<T: Clone> PyAdd for Vec<T> {
+    type Output = Vec<T>;
+    fn py_add(mut self, mut rhs: Vec<T>) -> Vec<T> { self.append(&mut rhs); self }
+}
+pub fn py_add<A: PyAdd<B>, B>(a: A, b: B) -> A::Output { a.py_add(b) }
+
+pub trait PyAddAssign<Rhs = Self> { fn py_add_assign(&mut self, rhs: Rhs); }
+impl PyAddAssign for i64 { fn py_add_assign(&mut self, rhs: i64) { *self += rhs; } }
+impl PyAddAssign for f64 { fn py_add_assign(&mut self, rhs: f64) { *self += rhs; } }
+impl PyAddAssign<i64> for f64 { fn py_add_assign(&mut self, rhs: i64) { *self += rhs as f64; } }
+impl PyAddAssign for i32 { fn py_add_assign(&mut self, rhs: i32) { *self += rhs; } }
+impl PyAddAssign for u8 { fn py_add_assign(&mut self, rhs: u8) { *self += rhs; } }
+impl PyAddAssign for u32 { fn py_add_assign(&mut self, rhs: u32) { *self += rhs; } }
+impl PyAddAssign for u64 { fn py_add_assign(&mut self, rhs: u64) { *self += rhs; } }
+impl PyAddAssign for usize { fn py_add_assign(&mut self, rhs: usize) { *self += rhs; } }
+impl PyAddAssign for f32 { fn py_add_assign(&mut self, rhs: f32) { *self += rhs; } }
+impl PyAddAssign for String { fn py_add_assign(&mut self, rhs: String) { self.push_str(&rhs); } }
+impl<T: Clone> PyAddAssign for Vec<T> { fn py_add_assign(&mut self, mut rhs: Vec<T>) { self.append(&mut rhs); } }
+impl<A: PyAddAssign<B>, B> PyAddAssign<B> for &mut A { fn py_add_assign(&mut self, rhs: B) { (**self).py_add_assign(rhs); } }
+pub fn py_add_assign<A: PyAddAssign<B>, B>(a: &mut A, b: B) { a.py_add_assign(b); }
+
+pub trait CpSub<Rhs = Self> { type Output; fn cp_sub(self, rhs: Rhs) -> Self::Output; }
+impl CpSub<i64> for i64 { type Output = i64; fn cp_sub(self, rhs: i64) -> i64 { self - rhs } }
+impl CpSub<f64> for f64 { type Output = f64; fn cp_sub(self, rhs: f64) -> f64 { self - rhs } }
+impl CpSub<f64> for i64 { type Output = f64; fn cp_sub(self, rhs: f64) -> f64 { (self as f64) - rhs } }
+impl CpSub<i64> for f64 { type Output = f64; fn cp_sub(self, rhs: i64) -> f64 { self - (rhs as f64) } }
+impl CpSub<i32> for i32 { type Output = i32; fn cp_sub(self, rhs: i32) -> i32 { self - rhs } }
+impl CpSub<u8> for u8 { type Output = u8; fn cp_sub(self, rhs: u8) -> u8 { self - rhs } }
+impl CpSub<u32> for u32 { type Output = u32; fn cp_sub(self, rhs: u32) -> u32 { self - rhs } }
+impl CpSub<u64> for u64 { type Output = u64; fn cp_sub(self, rhs: u64) -> u64 { self - rhs } }
+impl CpSub<usize> for usize { type Output = usize; fn cp_sub(self, rhs: usize) -> usize { self - rhs } }
+impl CpSub<f32> for f32 { type Output = f32; fn cp_sub(self, rhs: f32) -> f32 { self - rhs } }
+pub fn cp_sub<A: CpSub<B>, B>(a: A, b: B) -> A::Output { a.cp_sub(b) }
+
+pub trait PyMul<Rhs = Self> { type Output; fn py_mul(self, rhs: Rhs) -> Self::Output; }
+impl PyMul<i64> for i64 { type Output = i64; fn py_mul(self, rhs: i64) -> i64 { self * rhs } }
+impl PyMul<f64> for f64 { type Output = f64; fn py_mul(self, rhs: f64) -> f64 { self * rhs } }
+impl PyMul<f64> for i64 { type Output = f64; fn py_mul(self, rhs: f64) -> f64 { (self as f64) * rhs } }
+impl PyMul<i64> for f64 { type Output = f64; fn py_mul(self, rhs: i64) -> f64 { self * (rhs as f64) } }
+impl PyMul for i32 { type Output = i32; fn py_mul(self, rhs: i32) -> i32 { self * rhs } }
+impl PyMul for u8 { type Output = u8; fn py_mul(self, rhs: u8) -> u8 { self * rhs } }
+impl PyMul for u32 { type Output = u32; fn py_mul(self, rhs: u32) -> u32 { self * rhs } }
+impl PyMul for u64 { type Output = u64; fn py_mul(self, rhs: u64) -> u64 { self * rhs } }
+impl PyMul for usize { type Output = usize; fn py_mul(self, rhs: usize) -> usize { self * rhs } }
+impl PyMul for f32 { type Output = f32; fn py_mul(self, rhs: f32) -> f32 { self * rhs } }
+impl PyMul<i64> for String {
+    type Output = String;
+    fn py_mul(self, rhs: i64) -> String {
+        if rhs <= 0 { String::new() } else { self.repeat(rhs as usize) }
+    }
+}
+impl PyMul<String> for i64 {
+    type Output = String;
+    fn py_mul(self, rhs: String) -> String {
+        if self <= 0 { String::new() } else { rhs.repeat(self as usize) }
+    }
+}
+impl<T: Clone> PyMul<i64> for Vec<T> {
+    type Output = Vec<T>;
+    fn py_mul(self, rhs: i64) -> Vec<T> {
+        if rhs <= 0 {
+            Vec::new()
+        } else {
+            let mut out = Vec::with_capacity(self.len() * rhs as usize);
+            for _ in 0..rhs { out.extend(self.iter().cloned()); }
+            out
+        }
+    }
+}
+impl<T: Clone> PyMul<Vec<T>> for i64 {
+    type Output = Vec<T>;
+    fn py_mul(self, rhs: Vec<T>) -> Vec<T> {
+        if self <= 0 {
+            Vec::new()
+        } else {
+            let mut out = Vec::with_capacity(rhs.len() * self as usize);
+            for _ in 0..self { out.extend(rhs.iter().cloned()); }
+            out
+        }
+    }
+}
+pub fn py_mul<A: PyMul<B>, B>(a: A, b: B) -> A::Output { a.py_mul(b) }
+
+pub trait PyTrueDiv<Rhs = Self> { type Output; fn py_truediv(self, rhs: Rhs) -> Self::Output; }
+impl PyTrueDiv for i64 { type Output = f64; fn py_truediv(self, rhs: i64) -> f64 { (self as f64) / (rhs as f64) } }
+impl PyTrueDiv for f64 { type Output = f64; fn py_truediv(self, rhs: f64) -> f64 { self / rhs } }
+impl PyTrueDiv<f64> for i64 { type Output = f64; fn py_truediv(self, rhs: f64) -> f64 { (self as f64) / rhs } }
+impl PyTrueDiv<i64> for f64 { type Output = f64; fn py_truediv(self, rhs: i64) -> f64 { self / (rhs as f64) } }
+impl PyTrueDiv for f32 { type Output = f32; fn py_truediv(self, rhs: f32) -> f32 { self / rhs } }
+pub fn py_truediv<A: PyTrueDiv<B>, B>(a: A, b: B) -> A::Output { a.py_truediv(b) }
+
+pub trait PyFloorDiv<Rhs = Self> { type Output; fn py_floordiv(self, rhs: Rhs) -> Self::Output; }
+impl PyFloorDiv for i64 {
+    type Output = i64;
+    fn py_floordiv(self, rhs: i64) -> i64 {
+        let q = self / rhs;
+        let r = self % rhs;
+        if r != 0 && ((r < 0) != (rhs < 0)) { q - 1 } else { q }
+    }
+}
+impl PyFloorDiv for f64 { type Output = f64; fn py_floordiv(self, rhs: f64) -> f64 { (self / rhs).floor() } }
+impl PyFloorDiv for f32 { type Output = f32; fn py_floordiv(self, rhs: f32) -> f32 { (self / rhs).floor() } }
+impl PyFloorDiv<f64> for i64 { type Output = f64; fn py_floordiv(self, rhs: f64) -> f64 { ((self as f64) / rhs).floor() } }
+impl PyFloorDiv<i64> for f64 { type Output = f64; fn py_floordiv(self, rhs: i64) -> f64 { (self / (rhs as f64)).floor() } }
+pub fn py_floordiv<A: PyFloorDiv<B>, B>(a: A, b: B) -> A::Output { a.py_floordiv(b) }
+
+pub trait PyMod<Rhs = Self> { type Output; fn py_mod(self, rhs: Rhs) -> Self::Output; }
+impl PyMod for i64 {
+    type Output = i64;
+    fn py_mod(self, rhs: i64) -> i64 {
+        let r = self % rhs;
+        if r != 0 && ((r < 0) != (rhs < 0)) { r + rhs } else { r }
+    }
+}
+impl PyMod for f64 {
+    type Output = f64;
+    fn py_mod(self, rhs: f64) -> f64 {
+        let r = self % rhs;
+        if r != 0.0 && ((r < 0.0) != (rhs < 0.0)) { r + rhs } else { r }
+    }
+}
+impl PyMod for f32 {
+    type Output = f32;
+    fn py_mod(self, rhs: f32) -> f32 {
+        let r = self % rhs;
+        if r != 0.0 && ((r < 0.0) != (rhs < 0.0)) { r + rhs } else { r }
+    }
+}
+impl PyMod<f64> for i64 {
+    type Output = f64;
+    fn py_mod(self, rhs: f64) -> f64 {
+        let r = (self as f64) % rhs;
+        if r != 0.0 && ((r < 0.0) != (rhs < 0.0)) { r + rhs } else { r }
+    }
+}
+impl PyMod<i64> for f64 {
+    type Output = f64;
+    fn py_mod(self, rhs: i64) -> f64 {
+        let b = rhs as f64;
+        let r = self % b;
+        if r != 0.0 && ((r < 0.0) != (b < 0.0)) { r + b } else { r }
+    }
+}
+pub fn py_mod<A: PyMod<B>, B>(a: A, b: B) -> A::Output { a.py_mod(b) }
+
+pub trait PyPow<Rhs = Self> { type Output; fn py_pow(self, rhs: Rhs) -> Self::Output; }
+impl PyPow<i64> for i64 {
+    type Output = i64;
+    fn py_pow(self, rhs: i64) -> i64 {
+        if rhs < 0 {
+            panic!("ValueError: negative integer exponent requires float base (use float(a) ** b)");
+        }
+        self.pow(rhs as u32)
+    }
+}
+impl PyPow<f64> for f64 { type Output = f64; fn py_pow(self, rhs: f64) -> f64 { self.powf(rhs) } }
+impl PyPow<f32> for f32 { type Output = f32; fn py_pow(self, rhs: f32) -> f32 { self.powf(rhs) } }
+impl PyPow<f64> for i64 { type Output = f64; fn py_pow(self, rhs: f64) -> f64 { (self as f64).powf(rhs) } }
+impl PyPow<i64> for f64 { type Output = f64; fn py_pow(self, rhs: i64) -> f64 { self.powf(rhs as f64) } }
+pub fn py_pow<A: PyPow<B>, B>(a: A, b: B) -> A::Output { a.py_pow(b) }
+
+pub trait CpTrueDivAssign<Rhs = Self> { fn cp_truediv_assign(&mut self, rhs: Rhs); }
+impl CpTrueDivAssign<f64> for f64 { fn cp_truediv_assign(&mut self, rhs: f64) { *self /= rhs; } }
+impl CpTrueDivAssign<i64> for f64 { fn cp_truediv_assign(&mut self, rhs: i64) { *self /= rhs as f64; } }
+impl CpTrueDivAssign<f32> for f32 { fn cp_truediv_assign(&mut self, rhs: f32) { *self /= rhs; } }
+pub fn cp_truediv_assign<A: CpTrueDivAssign<B>, B>(a: &mut A, b: B) { a.cp_truediv_assign(b); }
+
+pub trait CpRound { fn cp_round(&self) -> i64; }
+impl CpRound for i64 { fn cp_round(&self) -> i64 { *self } }
+impl CpRound for f64 { fn cp_round(&self) -> i64 { self.round() as i64 } }
+impl CpRound for f32 { fn cp_round(&self) -> i64 { self.round() as i64 } }
+pub fn cp_round<T: CpRound>(v: &T) -> i64 { v.cp_round() }
+
+pub trait PyToInt { fn py_int(&self) -> i64; }
+impl PyToInt for i64 { fn py_int(&self) -> i64 { *self } }
+impl PyToInt for i32 { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for u8 { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for u32 { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for u64 { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for usize { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for f64 { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for f32 { fn py_int(&self) -> i64 { *self as i64 } }
+impl PyToInt for bool { fn py_int(&self) -> i64 { if *self { 1 } else { 0 } } }
+impl PyToInt for str { fn py_int(&self) -> i64 { self.trim().parse::<i64>().unwrap() } }
+impl PyToInt for String { fn py_int(&self) -> i64 { self.as_str().py_int() } }
+impl<T: PyToInt + ?Sized> PyToInt for &T { fn py_int(&self) -> i64 { (**self).py_int() } }
+pub fn py_int<T: PyToInt + ?Sized>(v: &T) -> i64 { v.py_int() }
+
+pub trait PyToFloat { fn py_float(&self) -> f64; }
+impl PyToFloat for i64 { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for i32 { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for u8 { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for u32 { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for u64 { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for usize { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for f64 { fn py_float(&self) -> f64 { *self } }
+impl PyToFloat for f32 { fn py_float(&self) -> f64 { *self as f64 } }
+impl PyToFloat for bool { fn py_float(&self) -> f64 { if *self { 1.0 } else { 0.0 } } }
+impl PyToFloat for str { fn py_float(&self) -> f64 { self.trim().parse::<f64>().unwrap() } }
+impl PyToFloat for String { fn py_float(&self) -> f64 { self.as_str().py_float() } }
+impl<T: PyToFloat + ?Sized> PyToFloat for &T { fn py_float(&self) -> f64 { (**self).py_float() } }
+pub fn py_float<T: PyToFloat + ?Sized>(v: &T) -> f64 { v.py_float() }
+
+pub fn py_split(s: &str, sep: &str) -> Vec<String> {
+    s.split(sep).map(|p| p.to_string()).collect()
+}
+
+pub fn py_join(sep: &str, items: &[String]) -> String {
+    items.join(sep)
+}
+
+pub fn py_sum<C: PyIter + ?Sized>(items: &C) -> C::Item
+where
+    C::Item: Default + std::ops::Add<Output = C::Item>,
+{
+    let mut acc = C::Item::default();
+    for x in items.py_iter() {
+        acc = acc + x;
+    }
+    acc
+}
+
+pub fn py_min_vec<C: PyIter + ?Sized>(items: &C) -> C::Item
+where
+    C::Item: PartialOrd,
+{
+    items
+        .py_iter()
+        .reduce(|a, b| if b < a { b } else { a })
+        .expect("ValueError: min() arg is an empty sequence")
+}
+
+pub fn py_max_vec<C: PyIter + ?Sized>(items: &C) -> C::Item
+where
+    C::Item: PartialOrd,
+{
+    items
+        .py_iter()
+        .reduce(|a, b| if b > a { b } else { a })
+        .expect("ValueError: max() arg is an empty sequence")
+}
+
+pub fn py_min2<T: PartialOrd>(a: T, b: T) -> T { if a < b { a } else { b } }
+pub fn py_max2<T: PartialOrd>(a: T, b: T) -> T { if a > b { a } else { b } }
+
+pub fn py_sorted<C: PyIter + ?Sized>(items: &C) -> Vec<C::Item>
+where
+    C::Item: PartialOrd,
+{
+    let mut out: Vec<C::Item> = items.py_iter().collect();
+    out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+pub fn py_reversed<C: PyIter + ?Sized>(items: &C) -> Vec<C::Item> {
+    let mut out: Vec<C::Item> = items.py_iter().collect();
+    out.reverse();
+    out
+}
+
+pub fn cp_all<C: PyIter + ?Sized>(items: &C) -> bool
+where
+    C::Item: PyTruthy,
+{
+    items.py_iter().all(|x| x.py_truthy())
+}
+
+pub fn cp_any<C: PyIter + ?Sized>(items: &C) -> bool
+where
+    C::Item: PyTruthy,
+{
+    items.py_iter().any(|x| x.py_truthy())
+}
+
+pub fn cp_ord(s: &str) -> i64 {
+    s.chars().next().expect("ord() expected a character") as i64
+}
+
+pub fn cp_chr(n: i64) -> String {
+    char::from_u32(n as u32).expect("chr() arg not in range").to_string()
+}
+"""
+file_template = """#![allow(unused_variables, unused_mut, dead_code, non_snake_case, unused_parens, unreachable_code)]
+{{ sections.imports }}
+{{ prelude }}
+
+{{ sections.declarations }}
+
+fn main() {
+{{ sections.main | indent(4) }}
+}
+"""
+
+[emit.types]
+int = "i64"
+float = "f64"
+str = "String"
+str_slice = "str"
+bool = "bool"
+None = "()"
+i32 = "i32"
+i64 = "i64"
+u8 = "u8"
+u32 = "u32"
+u64 = "u64"
+usize = "usize"
+f32 = "f32"
+f64 = "f64"
+char = "char"
+Self = "Self"
+list = "Vec<{{0}}>"
+dict = "HashMap<{{0}}, {{1}}>"
+tuple = "({{args}})"
+Optional = "Option<{{0}}>"
+Option = "Option<{{0}}>"
+Result = "Result<{{0}}, {{1}}>"
+Box = "Box<{{0}}>"
+Rc = "std::rc::Rc<{{0}}>"
+Arc = "std::sync::Arc<{{0}}>"
+
+[emit.operators]
+"+" = "py_add(cp_arg!({{lhs}}), cp_arg!({{rhs}}))"
+"-" = "cp_sub({{lhs}}, {{rhs}})"
+"*" = "py_mul(cp_arg!({{lhs}}), cp_arg!({{rhs}}))"
+"/" = "py_truediv({{lhs}}, {{rhs}})"
+"//" = "py_floordiv({{lhs}}, {{rhs}})"
+"%" = "py_mod({{lhs}}, {{rhs}})"
+"**" = "py_pow({{lhs}}, {{rhs}})"
+"<<" = "({{lhs}} << {{rhs}})"
+">>" = "({{lhs}} >> {{rhs}})"
+"&" = "({{lhs}} & {{rhs}})"
+"^" = "({{lhs}} ^ {{rhs}})"
+"|" = "({{lhs}} | {{rhs}})"
+".." = "({{lhs}}..{{rhs}})"
+"..=" = "({{lhs}}..={{rhs}})"
+"==" = "({{lhs}} == {{rhs}})"
+"!=" = "({{lhs}} != {{rhs}})"
+"is" = "({{lhs}} == {{rhs}})"
+"is not" = "({{lhs}} != {{rhs}})"
+"<" = "({{lhs}} < {{rhs}})"
+"<=" = "({{lhs}} <= {{rhs}})"
+">" = "({{lhs}} > {{rhs}})"
+">=" = "({{lhs}} >= {{rhs}})"
+"in" = "py_contains(&({{rhs}}), &({{lhs}}))"
+"not in" = "(!py_contains(&({{rhs}}), &({{lhs}})))"
+"and" = "(py_truthy(&({{lhs}})) && py_truthy(&({{rhs}})))"
+"or" = "(py_truthy(&({{lhs}})) || py_truthy(&({{rhs}})))"
+"not" = "(!py_truthy(&({{operand}})))"
+
+[emit.builtins]
+print = "py_print!({{args}})"
+"dbg/1" = "dbg!({{0}})"
+"panic/1" = "panic!(\"{}\", py_fmt(&({{0}})))"
+"Some/1" = "Some(cp_arg!({{0}}))"
+"Ok/1" = "Ok(cp_arg!({{0}}))"
+"Err/1" = "Err(cp_arg!({{0}}))"
+"Box/1" = "Box::new(cp_arg!({{0}}))"
+"len/1" = "py_len(&({{0}}))"
+"range/1" = "py_range1({{0}})"
+"range/2" = "py_range2({{0}}, {{1}})"
+"range/3" = "py_range3({{0}}, {{1}}, {{2}})"
+"enumerate/1" = "py_iter(&({{0}})).enumerate().map(|(i, v)| (i as i64, v)).collect::<Vec<_>>()"
+"zip/2" = "py_iter(&({{0}})).zip(py_iter(&({{1}}))).collect::<Vec<_>>()"
+"abs/1" = "({{0}}).abs()"
+"round/1" = "cp_round(&({{0}}))"
+"pow/2" = "py_pow({{0}}, {{1}})"
+"all/1" = "cp_all(&({{0}}))"
+"any/1" = "cp_any(&({{0}}))"
+"ord/1" = "cp_ord(&({{0}}))"
+"chr/1" = "cp_chr({{0}})"
+"sum/1" = "py_sum(&({{0}}))"
+"min/1" = "py_min_vec(&({{0}}))"
+"min/2" = "py_min2({{0}}, {{1}})"
+"max/1" = "py_max_vec(&({{0}}))"
+"max/2" = "py_max2({{0}}, {{1}})"
+"int/1" = "py_int(&({{0}}))"
+"float/1" = "py_float(&({{0}}))"
+"str/1" = "py_fmt(&({{0}}))"
+"bool/1" = "py_truthy(&({{0}}))"
+"i32/1" = "(({{0}}) as i32)"
+"i64/1" = "(({{0}}) as i64)"
+"u8/1" = "(({{0}}) as u8)"
+"u32/1" = "(({{0}}) as u32)"
+"u64/1" = "(({{0}}) as u64)"
+"usize/1" = "(({{0}}) as usize)"
+"f32/1" = "(({{0}}) as f32)"
+"f64/1" = "(({{0}}) as f64)"
+"sorted/1" = "py_sorted(&({{0}}))"
+"reversed/1" = "py_reversed(&({{0}}))"
+"dict/0" = "HashMap::new()"
+"list/0" = "Vec::new()"
+"list/1" = "py_iter(&({{0}})).collect::<Vec<_>>()"
+
+[emit.methods]
+"append/1" = "({{receiver}}).push(cp_arg!({{0}}))"
+"extend/1" = "({{receiver}}).extend(cp_arg!({{0}}))"
+"pop/0" = "({{receiver}}).pop().unwrap()"
+"clear/0" = "({{receiver}}).clear()"
+"copy/0" = "({{receiver}}).clone()"
+"clone/0" = "({{receiver}}).clone()"
+"as_str/0" = "({{receiver}}).as_str()"
+"as_slice/0" = "({{receiver}}).as_slice()"
+"upper/0" = "({{receiver}}).to_uppercase()"
+"lower/0" = "({{receiver}}).to_lowercase()"
+"strip/0" = "({{receiver}}).trim().to_string()"
+"lstrip/0" = "({{receiver}}).trim_start().to_string()"
+"rstrip/0" = "({{receiver}}).trim_end().to_string()"
+"split/0" = "({{receiver}}).split_whitespace().map(|s| s.to_string()).collect::<Vec<String>>()"
+"split/1" = "py_split(&({{receiver}}), &({{0}}))"
+"join/1" = "py_join(&({{receiver}}), &({{0}}))"
+"replace/2" = "({{receiver}}).replace(&({{0}}), &({{1}}))"
+"find/1" = "({{receiver}}).find(&({{0}})).map(|i| i as i64).unwrap_or(-1)"
+"startswith/1" = "({{receiver}}).starts_with(&({{0}}))"
+"endswith/1" = "({{receiver}}).ends_with(&({{0}}))"
+"get/2" = "({{receiver}}).get(&({{0}})).cloned().unwrap_or_else(|| cp_arg!({{1}}))"
+"keys/0" = "({{receiver}}).keys().cloned().collect::<Vec<_>>()"
+"values/0" = "({{receiver}}).values().cloned().collect::<Vec<_>>()"
+"items/0" = "({{receiver}}).iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()"
+"unwrap/0" = "({{receiver}}).unwrap()"
+"unwrap_or/1" = "({{receiver}}).unwrap_or(cp_arg!({{0}}))"
+"expect/1" = "({{receiver}}).expect(&py_fmt(&({{0}})))"
+"is_some/0" = "({{receiver}}).is_some()"
+"is_none/0" = "({{receiver}}).is_none()"
+"is_ok/0" = "({{receiver}}).is_ok()"
+"is_err/0" = "({{receiver}}).is_err()"
+
+[[emit.rules.program]]
+template = "{{ stmts }}"
+
+[[emit.rules.use_stmt]]
+section = "imports"
+template = "use {{ path }}{{ alias }};"
+
+[[emit.rules.use_alias]]
+template = " as {{ name | raw }}"
+
+[[emit.rules.use_path]]
+template = "{{ head | raw }}{{ rest | join(\"\") }}"
+
+[[emit.rules.use_glob]]
+template = "::*"
+
+[[emit.rules.use_group]]
+template = "::{ {{ items | join(\", \") }} }"
+
+[[emit.rules.use_ident]]
+template = "::{{ name | raw }}"
+
+[[emit.rules.const_stmt]]
+section = "declarations"
+template = "const {{ name | raw }}: {{ ty }} = {{ value }};"
+
+[[emit.rules.attr_decl]]
+when = "exists(args)"
+template = "#[{{ path }}{{ args }}]"
+
+[[emit.rules.attr_decl]]
+template = "#[{{ path }}]"
+
+[[emit.rules.attr_args]]
+template = "({{ items | join(\", \") }})"
+
+[[emit.rules.attr_kv]]
+template = "{{ key }} = {{ val }}"
+
+[[emit.rules.attr_call]]
+template = "{{ path }}({{ items | join(\", \") }})"
+
+[[emit.rules.attr_str]]
+template = "\"{{ val | raw | escape_str }}\""
+
+[[emit.rules.attr_float]]
+template = "{{ val | raw }}"
+
+[[emit.rules.attr_int]]
+template = "{{ val | raw }}"
+
+[[emit.rules.attr_bool]]
+when = "val == \"True\""
+template = "true"
+
+[[emit.rules.attr_bool]]
+template = "false"
+
+[[emit.rules.attr_path]]
+template = "{{ path }}"
+
+[[emit.rules.generic_params]]
+template = "<{{ params | join(\", \") }}>"
+
+[[emit.rules.bounded_tparam]]
+template = "{{ name | raw }}: {{ bounds | join(\" + \") }}"
+
+[[emit.rules.simple_tparam]]
+template = "{{ name | raw }}"
+
+[[emit.rules.type_bound]]
+when = "exists(args)"
+template = "{{ path }}<{{ args | join(\", \") }}>"
+
+[[emit.rules.type_bound]]
+template = "{{ path }}"
+
+[[emit.rules.lifetime]]
+template = "'{{ name | raw }}"
+
+[[emit.rules.trait_def]]
+section = "declarations"
+when = "exists(supers)"
+template = """trait {{ name | raw }}{{ generics }}: {{ supers | join(" + ") }} {
+{{ items | indent(4) }}
+}"""
+
+[[emit.rules.trait_def]]
+section = "declarations"
+template = """trait {{ name | raw }}{{ generics }} {
+{{ items | indent(4) }}
+}"""
+
+[[emit.rules.trait_assoc_type]]
+when = "exists(bounds)"
+template = "type {{ name | raw }}: {{ bounds | join(\" + \") }};"
+
+[[emit.rules.trait_assoc_type]]
+template = "type {{ name | raw }};"
+
+[[emit.rules.trait_method_sig]]
+when = "exists(ret)"
+template = "fn {{ name | raw }}{{ generics }}({{ params | join(\", \") }}) -> {{ ret }};"
+
+[[emit.rules.trait_method_sig]]
+template = "fn {{ name | raw }}{{ generics }}({{ params | join(\", \") }});"
+
+[[emit.rules.trait_method_default]]
+when = "exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
+scope = "function"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.trait_method_default]]
+when = "exists(ret)"
+scope = "function"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
+{{ body | indent(4) }}
+    unreachable!()
+}"""
+
+[[emit.rules.trait_method_default]]
+scope = "function"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.impl_trait_def]]
+section = "declarations"
+context = "trait_impl"
+template = """impl{{ generics }} {{ trait_ty }} for {{ target }} {
+{{ items | indent(4) }}
+}"""
+
+[[emit.rules.impl_assoc_type]]
+template = "type {{ name | raw }} = {{ ty }};"
+
+[[emit.rules.impl_def]]
+section = "declarations"
+context = "class_body"
+template = """impl{{ generics }} {{ target }} {
+{{ methods | indent(4) }}
+}"""
+
+[[emit.rules.enum_def]]
+section = "declarations"
+when = "exists(generics) and not is_empty(attrs)"
+template = """{{ attrs }}
+enum {{ name | raw }}{{ generics }} {
+{{ variants | indent(4) }}
+}"""
+
+[[emit.rules.enum_def]]
+section = "declarations"
+when = "exists(generics)"
+template = """#[derive(Clone, Debug, PartialEq)]
+enum {{ name | raw }}{{ generics }} {
+{{ variants | indent(4) }}
+}"""
+
+[[emit.rules.enum_def]]
+section = "declarations"
+when = "not is_empty(attrs)"
+template = """{{ attrs }}
+enum {{ name | raw }} {
+{{ variants | indent(4) }}
+}"""
+
+[[emit.rules.enum_def]]
+section = "declarations"
+template = """#[derive(Clone, Debug, PartialEq)]
+enum {{ name | raw }} {
+{{ variants | indent(4) }}
+}
+impl PyDisplay for {{ name | raw }} {
+    fn py_fmt(&self) -> String {
+        format!("{:?}", self)
+    }
+}"""
+
+[[emit.rules.tuple_variant]]
+when = "not is_empty(attrs)"
+template = """{{ attrs }}
+{{ name | raw }}({{ fields | join(", ") }}),"""
+
+[[emit.rules.tuple_variant]]
+template = "{{ name | raw }}({{ fields | join(\", \") }}),"
+
+[[emit.rules.unit_variant]]
+when = "not is_empty(attrs)"
+template = """{{ attrs }}
+{{ name | raw }},"""
+
+[[emit.rules.unit_variant]]
+template = "{{ name | raw }},"
+
+[[emit.rules.tuple_struct_def]]
+section = "declarations"
+when = "exists(generics) and not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }}{{ generics }}({{ fields | map("pub $item") | join(", ") }});"""
+
+[[emit.rules.tuple_struct_def]]
+section = "declarations"
+when = "exists(generics)"
+template = """#[derive(Clone, Debug, PartialEq)]
+struct {{ name | raw }}{{ generics }}({{ fields | map("pub $item") | join(", ") }});"""
+
+[[emit.rules.tuple_struct_def]]
+section = "declarations"
+when = "not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }}({{ fields | map("pub $item") | join(", ") }});"""
+
+[[emit.rules.tuple_struct_def]]
+section = "declarations"
+template = """#[derive(Clone, Debug, PartialEq, Default)]
+struct {{ name | raw }}({{ fields | map("pub $item") | join(", ") }});
+impl PyDisplay for {{ name | raw }} {
+    fn py_fmt(&self) -> String {
+        format!("{:?}", self)
+    }
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(generics) and exists(init) and not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }}{{ generics }} {
+{{ fields | indent(4) }}
+}
+impl{{ generics }} {{ name | raw }}{{ generics }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}{{ generics }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }}{{ generics }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(generics) and exists(init)"
+template = """#[derive(Clone, Debug, PartialEq, Default)]
+struct {{ name | raw }}{{ generics }} {
+{{ fields | indent(4) }}
+}
+impl{{ generics }} {{ name | raw }}{{ generics }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}{{ generics }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }}{{ generics }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(generics) and not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }}{{ generics }} {
+{{ fields | indent(4) }}
+}
+impl{{ generics }} {{ name | raw }}{{ generics }} {
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}{{ generics }}({{ fields | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }}{{ generics }} {
+    {{ name | raw }} { {{ fields | map("$item.name|raw") | join(", ") }} }
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(generics)"
+template = """#[derive(Clone, Debug, PartialEq)]
+struct {{ name | raw }}{{ generics }} {
+{{ fields | indent(4) }}
+}
+impl{{ generics }} {{ name | raw }}{{ generics }} {
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}{{ generics }}({{ fields | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }}{{ generics }} {
+    {{ name | raw }} { {{ fields | map("$item.name|raw") | join(", ") }} }
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(init) and not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }} {
+{{ fields | indent(4) }}
+}
+impl {{ name | raw }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(init)"
+template = """#[derive(Clone, Debug, PartialEq, Default)]
+struct {{ name | raw }} {
+{{ fields | indent(4) }}
+}
+impl PyDisplay for {{ name | raw }} {
+    fn py_fmt(&self) -> String {
+        format!("{:?}", self)
+    }
+}
+impl {{ name | raw }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }} {
+{{ fields | indent(4) }}
+}
+impl {{ name | raw }} {
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}({{ fields | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }} {
+    {{ name | raw }} { {{ fields | map("$item.name|raw") | join(", ") }} }
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+template = """#[derive(Clone, Debug, PartialEq, Default)]
+struct {{ name | raw }} {
+{{ fields | indent(4) }}
+}
+impl PyDisplay for {{ name | raw }} {
+    fn py_fmt(&self) -> String {
+        format!("{:?}", self)
+    }
+}
+impl {{ name | raw }} {
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}({{ fields | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }} {
+    {{ name | raw }} { {{ fields | map("$item.name|raw") | join(", ") }} }
+}"""
+
+[[emit.rules.field_decl]]
+template = "pub {{ name | raw }}: {{ ty }},"
+
+[[emit.rules.init_def]]
+scope = "function"
+define_list = "params"
+template = """pub fn new({{ params | map("mut $item.name|raw: $item.ty") | join(", ") }}) -> Self {
+    let mut __self = Self::default();
+{{ body | indent(4) }}
+    __self
+}"""
+
+[[emit.rules.method_def]]
+when = "in_context(\"trait_impl\") and exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.method_def]]
+when = "in_context(\"trait_impl\") and exists(ret)"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
+{{ body | indent(4) }}
+    unreachable!()
+}"""
+
+[[emit.rules.method_def]]
+when = "in_context(\"trait_impl\")"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.method_def]]
+when = "exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """pub fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.method_def]]
+when = "exists(ret)"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """pub fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
+{{ body | indent(4) }}
+    unreachable!()
+}"""
+
+[[emit.rules.method_def]]
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """pub fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.ref_mut_self_short]]
+template = "&mut self"
+
+[[emit.rules.ref_mut_self]]
+template = "&mut self"
+
+[[emit.rules.ref_self]]
+template = "&self"
+
+[[emit.rules.move_self]]
+template = "mut self"
+
+[[emit.rules.py_self]]
+template = "&mut self"
+
+[[emit.rules.fn_def]]
+when = "not is_empty(attrs) and exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """{{ attrs }}
+fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.fn_def]]
+when = "exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.fn_def]]
+when = "not is_empty(attrs) and exists(ret)"
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """{{ attrs }}
+fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
+{{ body | indent(4) }}
+    unreachable!()
+}"""
+
+[[emit.rules.fn_def]]
+when = "exists(ret)"
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
+{{ body | indent(4) }}
+    unreachable!()
+}"""
+
+[[emit.rules.fn_def]]
+when = "not is_empty(attrs)"
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """{{ attrs }}
+fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.fn_def]]
+section = "declarations"
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.param]]
+template = "mut {{ name | raw }}: {{ ty }}"
+
+[[emit.rules.if_stmt]]
+scope = "push"
+template = """if py_truthy(&({{ cond }})) {
+{{ then | indent(4) }}
+}{{ elifs | join("") }}{{ else_body }}"""
+
+[[emit.rules.elif_clause]]
+scope = "push"
+template = """ else if py_truthy(&({{ cond }})) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.else_clause]]
+scope = "push"
+template = """ else {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.match_stmt]]
+template = """match {{ subject }} {
+{{ arms | indent(4) }}
+}"""
+
+[[emit.rules.case_arm]]
+when = "exists(guard)"
+scope = "push"
+template = """{{ pat }} if py_truthy(&({{ guard }})) => {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.case_arm]]
+scope = "push"
+template = """{{ pat }} => {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.or_pattern]]
+template = "{{ alts | join(\" | \") }}"
+
+[[emit.rules.path_variant_pat]]
+template = "{{ head | raw }}::{{ tail | join(\"::\") }}({{ args | join(\", \") }})"
+
+[[emit.rules.variant_pat]]
+template = "{{ name | raw }}({{ args | join(\", \") }})"
+
+[[emit.rules.path_pat]]
+template = "{{ head | raw }}::{{ tail | join(\"::\") }}"
+
+[[emit.rules.tuple_pat]]
+when = "is_empty(rest)"
+template = "({{ first }},)"
+
+[[emit.rules.tuple_pat]]
+template = "({{ first }}, {{ rest | join(\", \") }})"
+
+[[emit.rules.range_pat]]
+template = "{{ start }}{{ op | raw }}{{ end }}"
+
+[[emit.rules.neg_int_pat]]
+template = "-{{ val | raw }}i64"
+
+[[emit.rules.pat_str_lit]]
+template = "\"{{ val | raw | escape_str }}\""
+
+[[emit.rules.wildcard_pat]]
+template = "_"
+
+[[emit.rules.mut_bind_pat]]
+template = "mut {{ name | raw }}"
+
+[[emit.rules.bind_pat]]
+template = "mut {{ name | raw }}"
+
+[[emit.rules.while_stmt]]
+scope = "push"
+template = """while py_truthy(&({{ cond }})) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.loop_stmt]]
+scope = "push"
+template = """loop {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.for_iter_tuple_stmt]]
+scope = "push"
+define = "first"
+template = """for (mut {{ first | raw }}, {{ rest | map("mut $item") | join(", ") }}) in {{ iter }} {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.for_iter_stmt]]
+scope = "push"
+define = "var"
+template = """for mut {{ var | raw }} in {{ iter }} {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.for_tuple_stmt]]
+scope = "push"
+define = "first"
+template = """for (mut {{ first | raw }}, {{ rest | map("mut $item") | join(", ") }}) in py_iter(&({{ iter }})) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.for_stmt]]
+scope = "push"
+define = "var"
+template = """for mut {{ var | raw }} in py_iter(&({{ iter }})) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.return_stmt]]
+when = "exists(value)"
+template = "return cp_arg!({{ value }});"
+
+[[emit.rules.return_stmt]]
+template = "return;"
+
+[[emit.rules.break_stmt]]
+when = "exists(value)"
+template = "break cp_arg!({{ value }});"
+
+[[emit.rules.break_stmt]]
+template = "break;"
+
+[[emit.rules.continue_stmt]]
+template = "continue;"
+
+[[emit.rules.pass_stmt]]
+template = "/* pass */"
+
+[[emit.rules.assert_stmt]]
+when = "exists(msg)"
+template = "assert!(py_truthy(&({{ cond }})), \"{}\", py_fmt(&({{ msg }})));"
+
+[[emit.rules.assert_stmt]]
+template = "assert!(py_truthy(&({{ cond }})));"
+
+[[emit.rules.let_typed_assign]]
+when = "exists(is_mut)"
+define = "name"
+template = "let mut {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
+
+[[emit.rules.let_typed_assign]]
+define = "name"
+template = "let {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
+
+[[emit.rules.let_assign]]
+when = "exists(is_mut)"
+define = "name"
+template = "let mut {{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.let_assign]]
+define = "name"
+template = "let {{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.mut_typed_assign]]
+define = "name"
+template = "let mut {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
+
+[[emit.rules.mut_assign]]
+define = "name"
+template = "let mut {{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.typed_assign]]
+when = "not scope.is_defined(name)"
+define = "name"
+template = "let mut {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
+
+[[emit.rules.typed_assign]]
+template = "{{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.deref_assign]]
+template = "*({{ target }}) = cp_arg!({{ value }});"
+
+[[emit.rules.assign]]
+when = "not scope.is_defined(name)"
+define = "name"
+template = "let mut {{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.assign]]
+template = "{{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.attr_chain]]
+template = "{{ head | raw }}.{{ tail | join(\".\") }}"
+
+[[emit.rules.attr_assign]]
+template = "{{ target }} = cp_arg!({{ value }});"
+
+[[emit.rules.index_assign]]
+template = "py_set(&mut {{ target }}, {{ index }}, cp_arg!({{ value }}));"
+
+[[emit.rules.aug_assign]]
+when = "op == \"+=\""
+template = "py_add_assign(&mut {{ target }}, cp_arg!({{ value }}));"
+
+[[emit.rules.aug_assign]]
+when = "op == \"/=\""
+template = "cp_truediv_assign(&mut {{ target }}, {{ value }});"
+
+[[emit.rules.aug_assign]]
+when = "op == \"//=\""
+template = "{{ target }} = py_floordiv({{ target }}.clone(), {{ value }});"
+
+[[emit.rules.aug_assign]]
+when = "op == \"%=\""
+template = "{{ target }} = py_mod({{ target }}.clone(), {{ value }});"
+
+[[emit.rules.aug_assign]]
+when = "op == \"**=\""
+template = "{{ target }} = py_pow({{ target }}.clone(), {{ value }});"
+
+[[emit.rules.aug_assign]]
+template = "{{ target }} {{ op | raw }} {{ value }};"
+
+[[emit.rules.expr_stmt]]
+template = "{{ expr }};"
+
+[[emit.rules.ref_mut_type_short]]
+template = "&mut {{ inner }}"
+
+[[emit.rules.ref_mut_type]]
+when = "exists(lt)"
+template = "&{{ lt }} mut {{ inner }}"
+
+[[emit.rules.ref_mut_type]]
+template = "&mut {{ inner }}"
+
+[[emit.rules.ref_type]]
+when = "exists(lt)"
+template = "&{{ lt }} {{ inner }}"
+
+[[emit.rules.ref_type]]
+template = "&{{ inner }}"
+
+[[emit.rules.array_type]]
+template = "[{{ inner }}; {{ len | raw }}]"
+
+[[emit.rules.slice_type]]
+template = "[{{ inner }}]"
+
+[[emit.rules.unit_type]]
+template = "()"
+
+[[emit.rules.tuple_type]]
+when = "is_empty(rest)"
+template = "({{ first }},)"
+
+[[emit.rules.tuple_type]]
+template = "({{ first }}, {{ rest | join(\", \") }})"
+
+[[emit.rules.dyn_type]]
+template = "dyn {{ bound }}"
+
+[[emit.rules.path_generic_type]]
+template = "{{ head | raw }}::{{ tail | join(\"::\") }}<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"list\""
+template = "Vec<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"dict\""
+template = "HashMap<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"tuple\" and len(args) == 1"
+template = "({{ args | join(\", \") }},)"
+
+[[emit.rules.generic_type]]
+when = "name == \"tuple\""
+template = "({{ args | join(\", \") }})"
+
+[[emit.rules.generic_type]]
+when = "name == \"Optional\" or name == \"Option\""
+template = "Option<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"Result\""
+template = "Result<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"Box\""
+template = "Box<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"Rc\""
+template = "std::rc::Rc<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+when = "name == \"Arc\""
+template = "std::sync::Arc<{{ args | join(\", \") }}>"
+
+[[emit.rules.generic_type]]
+template = "{{ name | raw }}<{{ args | join(\", \") }}>"
+
+[[emit.rules.none_type]]
+template = "()"
+
+[[emit.rules.path_type]]
+template = "{{ head | raw }}::{{ tail | join(\"::\") }}"
+
+[[emit.rules.simple_type]]
+template = "{{ name | map_type }}"
+
+[[emit.rules.lambda_expr]]
+when = "exists(is_move)"
+scope = "push"
+define_list = "params"
+template = "(move |{{ params | join(\", \") }}| {{ body }})"
+
+[[emit.rules.lambda_expr]]
+scope = "push"
+define_list = "params"
+template = "(|{{ params | join(\", \") }}| cp_arg!({{ body }}))"
+
+[[emit.rules.lambda_param]]
+when = "exists(ty)"
+template = "{{ name | raw }}: {{ ty }}"
+
+[[emit.rules.lambda_param]]
+template = "{{ name | raw }}"
+
+[[emit.rules.BinOp]]
+template = "{{ op | emit_op(lhs, rhs) }}"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"&mut\""
+template = "&mut ({{ operand }})"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"&\""
+template = "&({{ operand }})"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"*\""
+template = "(*({{ operand }}))"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"move\""
+template = "cp_move!({{ operand }})"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"try\""
+template = "({{ operand }})?"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"-\""
+template = "(-({{ operand }}))"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"+\""
+template = "({{ operand }})"
+
+[[emit.rules.UnaryOp]]
+when = "op == \"~\""
+template = "(!({{ operand }}))"
+
+[[emit.rules.UnaryOp]]
+template = "{{ op | emit_op(operand) }}"
+
+[[emit.rules.Ternary]]
+template = "(if py_truthy(&({{ cond }})) { cp_arg!({{ then_expr }}) } else { cp_arg!({{ else_expr }}) })"
+
+[[emit.rules.Call]]
+when = "has_builtin(callee)"
+template = "{{ callee | builtin(args) }}"
+
+[[emit.rules.Call]]
+template = "{{ callee }}({{ args | map(\"cp_arg!($item)\") | join(\", \") }})"
+
+[[emit.rules.MethodCall]]
+when = "has_method(name)"
+template = "{{ name | method(receiver, args) }}"
+
+[[emit.rules.MethodCall]]
+template = "({{ receiver }}).{{ name | raw }}({{ args | map(\"cp_arg!($item)\") | join(\", \") }})"
+
+[[emit.rules.Attr]]
+template = "({{ object }}).{{ attr | raw }}"
+
+[[emit.rules.Index]]
+template = "py_get(&({{ target }}), {{ index }})"
+
+[[emit.rules.Slice]]
+when = "exists(start) and exists(stop) and exists(step)"
+template = "py_slice(&({{ target }}), Some({{ start }}), Some({{ stop }}), Some({{ step }}))"
+
+[[emit.rules.Slice]]
+when = "exists(start) and exists(stop)"
+template = "py_slice(&({{ target }}), Some({{ start }}), Some({{ stop }}), None)"
+
+[[emit.rules.Slice]]
+when = "exists(start) and exists(step)"
+template = "py_slice(&({{ target }}), Some({{ start }}), None, Some({{ step }}))"
+
+[[emit.rules.Slice]]
+when = "exists(stop) and exists(step)"
+template = "py_slice(&({{ target }}), None, Some({{ stop }}), Some({{ step }}))"
+
+[[emit.rules.Slice]]
+when = "exists(start)"
+template = "py_slice(&({{ target }}), Some({{ start }}), None, None)"
+
+[[emit.rules.Slice]]
+when = "exists(stop)"
+template = "py_slice(&({{ target }}), None, Some({{ stop }}), None)"
+
+[[emit.rules.Slice]]
+when = "exists(step)"
+template = "py_slice(&({{ target }}), None, None, Some({{ step }}))"
+
+[[emit.rules.Slice]]
+template = "py_slice(&({{ target }}), None, None, None)"
+
+[[emit.rules.list_comp_tuple]]
+when = "exists(cond)"
+scope = "push"
+define = "first"
+template = "{ let mut __res = Vec::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __res.push(cp_arg!({{ body }})); } } __res }"
+
+[[emit.rules.list_comp_tuple]]
+scope = "push"
+define = "first"
+template = "{ let mut __res = Vec::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { __res.push(cp_arg!({{ body }})); } __res }"
+
+[[emit.rules.list_comp]]
+when = "exists(cond)"
+scope = "push"
+define = "var"
+template = "{ let mut __res = Vec::new(); for mut {{ var | raw }} in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __res.push(cp_arg!({{ body }})); } } __res }"
+
+[[emit.rules.list_comp]]
+scope = "push"
+define = "var"
+template = "{ let mut __res = Vec::new(); for mut {{ var | raw }} in py_iter(&({{ iter }})) { __res.push(cp_arg!({{ body }})); } __res }"
+
+[[emit.rules.dict_comp_tuple]]
+when = "exists(cond)"
+scope = "push"
+define = "first"
+template = "{ let mut __d = HashMap::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } } __d }"
+
+[[emit.rules.dict_comp_tuple]]
+scope = "push"
+define = "first"
+template = "{ let mut __d = HashMap::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } __d }"
+
+[[emit.rules.dict_comp]]
+when = "exists(cond)"
+scope = "push"
+define = "var"
+template = "{ let mut __d = HashMap::new(); for mut {{ var | raw }} in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } } __d }"
+
+[[emit.rules.dict_comp]]
+scope = "push"
+define = "var"
+template = "{ let mut __d = HashMap::new(); for mut {{ var | raw }} in py_iter(&({{ iter }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } __d }"
+
+[[emit.rules.list_lit]]
+template = "vec![{{ items | map(\"cp_arg!($item)\") | join(\", \") }}]"
+
+[[emit.rules.dict_lit]]
+when = "is_empty(entries)"
+template = "HashMap::new()"
+
+[[emit.rules.dict_lit]]
+template = "{ let mut __d = HashMap::new(); {{ entries }} __d }"
+
+[[emit.rules.dict_entry]]
+template = "__d.insert(cp_arg!({{ key }}), cp_arg!({{ val }}));"
+
+[[emit.rules.unit_lit]]
+template = "()"
+
+[[emit.rules.tuple_lit]]
+when = "is_empty(rest)"
+template = "(cp_arg!({{ first }}),)"
+
+[[emit.rules.tuple_lit]]
+template = "(cp_arg!({{ first }}), {{ rest | map(\"cp_arg!($item)\") | join(\", \") }})"
+
+[[emit.rules.FString]]
+when = "is_empty(parts)"
+template = "String::new()"
+
+[[emit.rules.FString]]
+template = "vec![{{ parts | join(\", \") }}].concat()"
+
+[[emit.rules.FStringLit]]
+template = "\"{{ text | escape_str }}\".to_string()"
+
+[[emit.rules.FStringExpr]]
+template = "py_fmt(&({{ expr }}))"
+
+[[emit.rules.slice_str_lit]]
+template = "\"{{ val | raw | escape_str }}\""
+
+[[emit.rules.str_lit]]
+template = "\"{{ val | raw | escape_str }}\".to_string()"
+
+[[emit.rules.float_lit]]
+template = "{{ val | raw }}"
+
+[[emit.rules.int_lit]]
+template = "{{ val | raw }}i64"
+
+[[emit.rules.bool_lit]]
+when = "val == \"True\""
+template = "true"
+
+[[emit.rules.bool_lit]]
+template = "false"
+
+[[emit.rules.none_lit]]
+template = "None"
+
+[[emit.rules.macro_call]]
+template = "{{ path }}!({{ args | join(\", \") }})"
+
+[[emit.rules.turbofish_method]]
+template = "({{ head | raw }}){{ chain | join(\"\") }}::<{{ args | join(\", \") }}>"
+
+[[emit.rules.attr_seg]]
+template = ".{{ name | raw }}"
+
+[[emit.rules.struct_lit]]
+when = "exists(spread) and is_empty(fields)"
+template = "cp_move!({{ path }} { {{ spread }} })"
+
+[[emit.rules.struct_lit]]
+when = "exists(spread)"
+template = "cp_move!({{ path }} { {{ fields | join(\", \") }}, {{ spread }} })"
+
+[[emit.rules.struct_lit]]
+template = "cp_move!({{ path }} { {{ fields | join(\", \") }} })"
+
+[[emit.rules.struct_field_kv]]
+template = "{{ name | raw }}: cp_arg!({{ value }})"
+
+[[emit.rules.struct_field_shorthand]]
+template = "{{ name | raw }}: cp_arg!({{ name | raw }})"
+
+[[emit.rules.struct_spread]]
+template = "..{{ value }}"
+
+[[emit.rules.path_expr]]
+template = "{{ head | raw }}{{ segs | join(\"\") }}"
+
+[[emit.rules.turbofish_seg]]
+template = "::<{{ args | join(\", \") }}>"
+
+[[emit.rules.ident_seg]]
+template = "::{{ name | raw }}"
+
+[toolchain]
+compile = ["rustc", "--edition", "2024", "-O", "{out}", "-o", "{bin}"]
+run = ["{bin}"]
+
+[toolchain.project]
+when_deps_only = true
+source_file = "src/main.rs"
+manifest_file = "Cargo.toml"
+dep_template = "{{ name }} = {{ toml_spec }}"
+dep_sep = "\n"
+manifest_template = """[package]
+name = "{{ name }}"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+{{ deps }}
+"""
+compile = ["cargo", "build", "--release"]
+output_bin = "{project_dir}/target/release/{name}{exe_ext}"
+run = ["{project_dir}/target/release/{name}{exe_ext}"]

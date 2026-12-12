@@ -9,7 +9,7 @@ use transrcpt::diagnostic::{format_diagnostic, TranspileError};
 use transrcpt::spec::{
     discover_specs, resolve_spec_path, starter_spec_template, user_specs_dir, LangSpec,
 };
-use transrcpt::toolchain::{compile_output, format_output, run_target, TempWorkdir};
+use transrcpt::toolchain::{build_source, clean_workspaces, run_source};
 use transrcpt::{lex_source, parse_source, transpile_str};
 
 const DOC_OVERVIEW: &str = include_str!("../README.md");
@@ -29,6 +29,7 @@ fn print_usage() {
            transrcpt check  <spec>                      Validate a TOML language spec\n\
            transrcpt lint   <spec> [source]             Lint a TOML spec or check source with repair hints\n\
            transrcpt fix    <spec> [source] [--dry-run|-o <out>]  Auto-fix a TOML spec or source file\n\
+           transrcpt clean                              Clear cached dependency project workspaces\n\
            transrcpt lsp                                Start built-in LSP server over stdio\n\
            transrcpt specs                              List discoverable language specs\n\
            transrcpt init   <name> [-o <path>|--global] Create a starter TOML language spec\n\
@@ -120,8 +121,19 @@ fn run_cli(args: &[String]) -> Result<(), (TranspileError, Option<(String, Strin
             let _ = std::io::stdout().write_all(text.as_bytes());
             Ok(())
         }
-        "lsp" => {
-            transrcpt::lsp::run_stdio_lsp().map_err(|e| (e, None))
+        "lsp" => transrcpt::lsp::run_stdio_lsp().map_err(|e| (e, None)),
+        "clean" => {
+            if args.len() != 1 {
+                return Err((
+                    TranspileError::Spec("Usage: transrcpt clean".to_string()),
+                    None,
+                ));
+            }
+            match clean_workspaces().map_err(|e| (e, None))? {
+                Some(dir) => println!("Cleared workspace cache at {}", dir.display()),
+                None => println!("Workspace cache is already empty."),
+            }
+            Ok(())
         }
         "specs" | "list" => {
             let specs = discover_specs();
@@ -244,31 +256,17 @@ fn run_cli(args: &[String]) -> Result<(), (TranspileError, Option<(String, Strin
         "build" => {
             let (spec_arg, src_arg, out_arg) = parse_io_args(&args[1..], "build")?;
             let spec = load_spec(&spec_arg)?;
-            let source = std::fs::read_to_string(&src_arg)
+            let src_path = Path::new(&src_arg);
+            let source = std::fs::read_to_string(src_path)
                 .map_err(|e| (TranspileError::Io(e.to_string()), None))?;
             let info = Some((src_arg.clone(), source.clone()));
             let emitted = transpile_str(&spec, &source).map_err(|e| (e, info))?;
 
-            let work = TempWorkdir::new("transrcpt_build").map_err(|e| (e, None))?;
-            let ext = if spec.meta.target_ext.is_empty() {
-                ".out"
-            } else {
-                &spec.meta.target_ext
-            };
-            let out_file = work.dir.join(format!("output{ext}"));
-            std::fs::write(&out_file, &emitted)
-                .map_err(|e| (TranspileError::Io(e.to_string()), None))?;
-
             let bin_path = out_arg
                 .map(PathBuf::from)
-                .unwrap_or_else(|| Path::new(&src_arg).with_extension("bin"));
+                .unwrap_or_else(|| src_path.with_extension("bin"));
 
-            format_output(&spec.toolchain, &out_file, &bin_path).map_err(|e| (e, None))?;
-            compile_output(&spec.toolchain, &out_file, &bin_path).map_err(|e| (e, None))?;
-            if spec.toolchain.compile.as_ref().is_none_or(|c| c.is_empty()) {
-                std::fs::copy(&out_file, &bin_path)
-                    .map_err(|e| (TranspileError::Io(e.to_string()), None))?;
-            }
+            build_source(&spec, &source, src_path, &emitted, &bin_path).map_err(|e| (e, None))?;
             println!("Built {}", bin_path.display());
             Ok(())
         }
@@ -280,25 +278,13 @@ fn run_cli(args: &[String]) -> Result<(), (TranspileError, Option<(String, Strin
                 ));
             }
             let spec = load_spec(&args[1])?;
-            let source = std::fs::read_to_string(&args[2])
+            let src_path = Path::new(&args[2]);
+            let source = std::fs::read_to_string(src_path)
                 .map_err(|e| (TranspileError::Io(e.to_string()), None))?;
             let info = Some((args[2].clone(), source.clone()));
             let emitted = transpile_str(&spec, &source).map_err(|e| (e, info))?;
 
-            let work = TempWorkdir::new("transrcpt_run").map_err(|e| (e, None))?;
-            let ext = if spec.meta.target_ext.is_empty() {
-                ".out"
-            } else {
-                &spec.meta.target_ext
-            };
-            let out_file = work.dir.join(format!("output{ext}"));
-            let bin_file = work.dir.join("program");
-            std::fs::write(&out_file, &emitted)
-                .map_err(|e| (TranspileError::Io(e.to_string()), None))?;
-
-            format_output(&spec.toolchain, &out_file, &bin_file).map_err(|e| (e, None))?;
-            compile_output(&spec.toolchain, &out_file, &bin_file).map_err(|e| (e, None))?;
-            let output = run_target(&spec.toolchain, &out_file, &bin_file).map_err(|e| (e, None))?;
+            let output = run_source(&spec, &source, src_path, &emitted).map_err(|e| (e, None))?;
             std::io::stdout().write_all(&output.stdout).ok();
             std::io::stderr().write_all(&output.stderr).ok();
             Ok(())

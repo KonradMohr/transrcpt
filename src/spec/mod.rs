@@ -398,6 +398,56 @@ pub struct ToolchainSpec {
     pub compile: Option<Vec<String>>,
     #[serde(default)]
     pub run: Option<Vec<String>>,
+    #[serde(default)]
+    pub dep_directive: Option<String>,
+    #[serde(default)]
+    pub dep_flag_template: Option<String>,
+    #[serde(default)]
+    pub project: Option<ProjectToolchainSpec>,
+}
+
+impl ToolchainSpec {
+    pub fn dep_directive_str(&self) -> &str {
+        self.dep_directive
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("dep:")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectToolchainSpec {
+    #[serde(default = "default_true")]
+    pub when_deps_only: bool,
+    pub source_file: String,
+    #[serde(default)]
+    pub manifest_file: Option<String>,
+    #[serde(default)]
+    pub manifest_template: Option<String>,
+    #[serde(default)]
+    pub dep_template: Option<String>,
+    #[serde(default = "default_dep_sep")]
+    pub dep_sep: String,
+    #[serde(default)]
+    pub default_deps: BTreeMap<String, String>,
+    #[serde(default)]
+    pub install: Option<Vec<String>>,
+    #[serde(default)]
+    pub format: Option<Vec<String>>,
+    #[serde(default)]
+    pub compile: Option<Vec<String>>,
+    #[serde(default)]
+    pub run: Option<Vec<String>>,
+    #[serde(default)]
+    pub output_bin: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_dep_sep() -> String {
+    "\n".to_string()
 }
 
 impl LangSpec {
@@ -515,6 +565,24 @@ impl LangSpec {
                 "emit.default_section '{}' is not listed in emit.sections",
                 self.emit.default_section
             )));
+        }
+        if let Some(proj) = &self.toolchain.project {
+            if proj.source_file.trim().is_empty() {
+                return Err(TranspileError::Spec(
+                    "toolchain.project.source_file must not be empty".to_string(),
+                ));
+            }
+            if proj.manifest_template.is_some()
+                && proj
+                    .manifest_file
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(TranspileError::Spec(
+                    "toolchain.project.manifest_template requires toolchain.project.manifest_file"
+                        .to_string(),
+                ));
+            }
         }
         // Validate regexes in lexer
         regex::Regex::new(&self.lexer.ident_pattern).map_err(|e| {
@@ -870,7 +938,7 @@ template = "{{{{ val | raw }}}}i64"
 template = "{{{{ val | raw }}}}"
 
 [toolchain]
-compile = ["rustc", "--edition", "2021", "{{out}}", "-o", "{{bin}}"]
+compile = ["rustc", "--edition", "2024", "-O", "{{out}}", "-o", "{{bin}}"]
 run = ["{{bin}}"]
 "##
     )
