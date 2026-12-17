@@ -1,7 +1,7 @@
 use std::path::Path;
-use transrcpt::spec::{discover_specs, resolve_spec_path, starter_spec_template, LangSpec};
-use transrcpt::toolchain::{compile_output, run_target, TempWorkdir};
-use transrcpt::transpile_str;
+use transcrpt::spec::{discover_specs, resolve_spec_path, starter_spec_template, LangSpec};
+use transcrpt::toolchain::{compile_output, run_target, TempWorkdir};
+use transcrpt::transpile_str;
 
 #[test]
 fn resolve_spec_by_short_name_and_path() {
@@ -26,7 +26,7 @@ fn discover_specs_finds_bundled_specs() {
 
 #[test]
 fn starter_spec_template_is_valid_and_runs() {
-    let work = TempWorkdir::new("transrcpt_starter_test").unwrap();
+    let work = TempWorkdir::new("transcrpt_starter_test").unwrap();
     let spec_path = work.dir.join("demo.toml");
     std::fs::write(&spec_path, starter_spec_template("demo")).unwrap();
 
@@ -44,8 +44,8 @@ fn starter_spec_template_is_valid_and_runs() {
 }
 
 #[test]
-fn cli_docs_command_serves_embedded_topics() {
-    let bin = env!("CARGO_BIN_EXE_transrcpt");
+fn cli_docs_command_serves_embedded_topics_and_html() {
+    let bin = env!("CARGO_BIN_EXE_transcrpt");
 
     let topics = std::process::Command::new(bin)
         .args(["docs", "topics"])
@@ -54,20 +54,30 @@ fn cli_docs_command_serves_embedded_topics() {
     assert!(topics.status.success());
     let topics_out = String::from_utf8(topics.stdout).unwrap();
     assert!(topics_out.contains("overview"));
+    assert!(topics_out.contains("readable"));
     assert!(topics_out.contains("spec"));
     assert!(topics_out.contains("guide"));
 
     let overview = std::process::Command::new(bin)
-        .args(["docs"])
+        .args(["docs", "--plain"])
         .output()
         .unwrap();
     assert!(overview.status.success());
     let overview_out = String::from_utf8(overview.stdout).unwrap();
-    assert!(overview_out.contains("# transrcpt"));
-    assert!(overview_out.contains("transrcpt docs [topic]"));
+    assert!(overview_out.contains("# transcrpt"));
+    assert!(overview_out.contains("transcrpt docs"));
+
+    let readable_doc = std::process::Command::new(bin)
+        .args(["docs", "--plain", "readable"])
+        .output()
+        .unwrap();
+    assert!(readable_doc.status.success());
+    assert!(String::from_utf8(readable_doc.stdout)
+        .unwrap()
+        .contains("# Readable TOML Guide"));
 
     let spec_doc = std::process::Command::new(bin)
-        .args(["docs", "spec"])
+        .args(["docs", "--plain", "spec"])
         .output()
         .unwrap();
     assert!(spec_doc.status.success());
@@ -76,7 +86,7 @@ fn cli_docs_command_serves_embedded_topics() {
         .contains("# TOML Language Spec Reference"));
 
     let guide_doc = std::process::Command::new(bin)
-        .args(["docs", "guide"])
+        .args(["docs", "--plain", "guide"])
         .output()
         .unwrap();
     assert!(guide_doc.status.success());
@@ -84,12 +94,57 @@ fn cli_docs_command_serves_embedded_topics() {
         .unwrap()
         .contains("# Creating a Custom Language"));
 
+    let out_html = std::env::temp_dir().join(format!(
+        "transcrpt_docs_test_{}.html",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&out_html);
+    let write_res = std::process::Command::new(bin)
+        .args(["docs", "--write", out_html.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        write_res.status.success(),
+        "docs --write failed: {}",
+        String::from_utf8_lossy(&write_res.stderr)
+    );
+    let html = std::fs::read_to_string(&out_html).unwrap();
+    assert!(html.contains("<title>transcrpt Documentation</title>"));
+    assert!(html.contains("Readable TOML Guide"));
+    assert!(html.contains("id=\"search\""));
+    let _ = std::fs::remove_file(&out_html);
+
     let bad = std::process::Command::new(bin)
-        .args(["docs", "nonexistent"])
+        .args(["docs", "--plain", "nonexistent"])
         .output()
         .unwrap();
     assert!(!bad.status.success());
     assert!(String::from_utf8(bad.stderr)
         .unwrap()
         .contains("Unknown docs topic"));
+}
+
+#[test]
+fn cli_emit_no_prelude_and_spec_inspect_and_edit_visual() {
+    let bin = env!("CARGO_BIN_EXE_transcrpt");
+
+    let emit_clean = std::process::Command::new(bin)
+        .args(["emit", "--no-prelude", "py2rs_simple", "examples/hello.pyrs"])
+        .output()
+        .unwrap();
+    assert!(emit_clean.status.success());
+    let code = String::from_utf8(emit_clean.stdout).unwrap();
+    assert!(code.contains("fn main()"));
+    assert!(!code.contains("pub trait PyDisplay"));
+
+    let inspect = std::process::Command::new(bin)
+        .args(["spec", "inspect", "py2rs_simple"])
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    let inspected: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(inspected["is_sugar"], true);
+    assert!(!inspected["syntax"].as_array().unwrap().is_empty());
+    assert!(!inspected["types"].as_array().unwrap().is_empty());
+    assert!(!inspected["operators"].as_array().unwrap().is_empty());
 }

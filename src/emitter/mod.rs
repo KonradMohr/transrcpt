@@ -1,12 +1,17 @@
 pub mod eval;
 pub mod template;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::diagnostic::{Diagnostic, TranspileError};
 use crate::emitter::eval::{eval_guard, EvalCtx};
 use crate::parser::ast::AstValue;
 use crate::spec::EmitSpec;
+
+#[derive(Debug, Clone, Default)]
+pub struct SymbolInfo {
+    pub ty: Option<String>,
+}
 
 impl EmitSpec {
     pub(crate) fn emit_type_simple(&self, name: &str) -> String {
@@ -20,7 +25,7 @@ impl EmitSpec {
 pub struct Emitter<'a> {
     pub spec: &'a EmitSpec,
     pub sections: BTreeMap<String, Vec<String>>,
-    pub scopes: Vec<HashSet<String>>,
+    pub scopes: Vec<HashMap<String, SymbolInfo>>,
     pub contexts: Vec<String>,
 }
 
@@ -33,7 +38,7 @@ impl<'a> Emitter<'a> {
         Self {
             spec,
             sections,
-            scopes: vec![HashSet::new()],
+            scopes: vec![HashMap::new()],
             contexts: Vec::new(),
         }
     }
@@ -134,15 +139,17 @@ impl<'a> Emitter<'a> {
         if let Some(def_field) = &rule.define {
             if rule.scope.is_none() {
                 if let Some(name) = fields.get(def_field).and_then(|v| v.raw_text()) {
+                    let ty_field = rule.define_type.as_deref().unwrap_or("ty");
+                    let ty = fields.get(ty_field).and_then(extract_type_name);
                     if let Some(top) = self.scopes.last_mut() {
-                        top.insert(name.to_string());
+                        top.insert(name.to_string(), SymbolInfo { ty });
                     }
                 }
             }
         }
 
         let pushed_scope = if matches!(rule.scope.as_deref(), Some("push") | Some("function")) {
-            self.scopes.push(HashSet::new());
+            self.scopes.push(HashMap::new());
             true
         } else {
             false
@@ -151,8 +158,10 @@ impl<'a> Emitter<'a> {
         if pushed_scope {
             if let Some(def_field) = &rule.define {
                 if let Some(name) = fields.get(def_field).and_then(|v| v.raw_text()) {
+                    let ty_field = rule.define_type.as_deref().unwrap_or("ty");
+                    let ty = fields.get(ty_field).and_then(extract_type_name);
                     if let Some(top) = self.scopes.last_mut() {
-                        top.insert(name.to_string());
+                        top.insert(name.to_string(), SymbolInfo { ty });
                     }
                 }
             }
@@ -164,10 +173,11 @@ impl<'a> Emitter<'a> {
                     for item in items {
                         if let AstValue::Node { fields: pf, .. } = item {
                             if let Some(pname) = pf.get("name").and_then(|v| v.raw_text()) {
-                                top.insert(pname.to_string());
+                                let ty = pf.get("ty").and_then(extract_type_name);
+                                top.insert(pname.to_string(), SymbolInfo { ty });
                             }
                         } else if let Some(pname) = item.raw_text() {
-                            top.insert(pname.to_string());
+                            top.insert(pname.to_string(), SymbolInfo { ty: None });
                         }
                     }
                 }
@@ -204,4 +214,16 @@ impl<'a> Emitter<'a> {
             Ok(rendered)
         }
     }
+}
+
+fn extract_type_name(val: &AstValue) -> Option<String> {
+    if let Some(t) = val.raw_text() {
+        return Some(t.to_string());
+    }
+    if let AstValue::Node { fields, .. } = val {
+        if let Some(n) = fields.get("name").and_then(|v| v.raw_text()) {
+            return Some(n.to_string());
+        }
+    }
+    None
 }

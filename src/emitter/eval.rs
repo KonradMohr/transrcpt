@@ -1,13 +1,14 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::diagnostic::{Diagnostic, TranspileError};
+use crate::emitter::SymbolInfo;
 use crate::parser::ast::AstValue;
 use crate::spec::EmitSpec;
 
 pub struct EvalCtx<'a> {
     pub fields: &'a BTreeMap<String, AstValue>,
     pub emit_spec: &'a EmitSpec,
-    pub scopes: &'a [HashSet<String>],
+    pub scopes: &'a [HashMap<String, SymbolInfo>],
     pub contexts: &'a [String],
 }
 
@@ -215,7 +216,61 @@ impl<'a, 'b> GuardParser<'a, 'b> {
                     .fields
                     .get(&arg)
                     .and_then(|v| v.raw_text());
-                Ok(name.is_some_and(|n| self.ctx.scopes.iter().rev().any(|s| s.contains(n))))
+                Ok(name.is_some_and(|n| self.ctx.scopes.iter().rev().any(|s| s.contains_key(n))))
+            }
+            "scope.has_type" => {
+                let arg = self.parse_single_arg()?;
+                let name = self
+                    .ctx
+                    .fields
+                    .get(&arg)
+                    .and_then(|v| v.raw_text());
+                Ok(name.is_some_and(|n| {
+                    self.ctx
+                        .scopes
+                        .iter()
+                        .rev()
+                        .find_map(|s| s.get(n))
+                        .is_some_and(|info| info.ty.is_some())
+                }))
+            }
+            "scope.type_of" => {
+                let arg = self.parse_single_arg()?;
+                let name = self
+                    .ctx
+                    .fields
+                    .get(&arg)
+                    .and_then(|v| v.raw_text());
+                let actual = name
+                    .and_then(|n| {
+                        self.ctx
+                            .scopes
+                            .iter()
+                            .rev()
+                            .find_map(|s| s.get(n))
+                            .and_then(|info| info.ty.as_deref())
+                    })
+                    .unwrap_or("");
+                let op = self
+                    .consume()
+                    .ok_or_else(|| {
+                        TranspileError::Spec("Expected == or != after scope.type_of(...)".to_string())
+                    })?
+                    .to_string();
+                let rhs = self
+                    .consume()
+                    .ok_or_else(|| {
+                        TranspileError::Spec("Expected string after scope.type_of(...) op".to_string())
+                    })?
+                    .to_string();
+                let expected = strip_quotes(&rhs);
+                match op.as_str() {
+                    "==" => Ok(actual == expected),
+                    "!=" => Ok(actual != expected),
+                    _ => Err(TranspileError::Spec(format!(
+                        "Unsupported operator '{op}' after scope.type_of(...)"
+                    ))),
+                }
             }
             "in_context" => {
                 let arg = self.parse_single_arg()?;

@@ -259,6 +259,43 @@ impl<'a> Parser<'a> {
                         return Ok(Some(res));
                     }
                 }
+                "suffix" => {
+                    if let Some(op_len) = self.matches_op_words(pos, &pf.op) {
+                        let op_end_span = self.tokens[pos + op_len - 1].span;
+                        let span = lhs.span().merge(op_end_span);
+                        let lhs_key = if pf.sep.is_empty() { "lhs" } else { pf.sep.as_str() };
+                        let mut fields = std::collections::BTreeMap::new();
+                        fields.insert(lhs_key.to_string(), lhs.clone());
+                        return Ok(Some((
+                            AstValue::Node {
+                                kind: pf.node.clone(),
+                                fields,
+                                span,
+                            },
+                            pos + op_len,
+                        )));
+                    }
+                }
+                "cast" => {
+                    if let Some(op_len) = self.matches_op_words(pos, &pf.op) {
+                        if let Ok((ty_val, next_pos)) = self.eval_rule("type_expr", pos + op_len) {
+                            let span = lhs.span().merge(ty_val.span());
+                            let lhs_key = if pf.sep.is_empty() { "lhs" } else { pf.sep.as_str() };
+                            let ty_key = if pf.close.is_empty() { "ty" } else { pf.close.as_str() };
+                            let mut fields = std::collections::BTreeMap::new();
+                            fields.insert(lhs_key.to_string(), lhs.clone());
+                            fields.insert(ty_key.to_string(), ty_val);
+                            return Ok(Some((
+                                AstValue::Node {
+                                    kind: pf.node.clone(),
+                                    fields,
+                                    span,
+                                },
+                                next_pos,
+                            )));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

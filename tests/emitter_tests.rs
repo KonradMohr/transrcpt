@@ -1,6 +1,6 @@
 use std::path::Path;
-use transrcpt::spec::LangSpec;
-use transrcpt::transpile_str;
+use transcrpt::spec::LangSpec;
+use transcrpt::transpile_str;
 
 #[test]
 fn emit_scope_tracks_first_assignment_vs_reassignment() {

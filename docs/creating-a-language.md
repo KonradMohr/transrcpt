@@ -1,22 +1,28 @@
-# Creating a Custom Language with `transrcpt`
+# Creating a Custom Language with `transcrpt`
 
-This guide walks through building a custom language from scratch—a small statically typed imperative language called **`tiny`** that compiles to **Rust**—and installing it globally so you can run `transrcpt run tiny hello.tiny` from anywhere.
+This guide walks through building a custom language from scratch—a small statically typed imperative language called **`tiny`** that compiles to **Rust**—and installing it globally so you can run `transcrpt run tiny hello.tiny` from anywhere.
 
 ---
 
 ## Step 1: Scaffold a Starter Spec
 
-Use `transrcpt init` to generate a working starter TOML file:
+Use `transcrpt spec new` (or `transcrpt init`) to generate a working starter TOML file:
 
 ```bash
-transrcpt init tiny --global
+transcrpt spec new tiny --source-ext .tiny --target-ext .rs
+# or extend an existing spec:
+transcrpt spec new my_py --extends py2js
+# or import an existing .toml file:
+transcrpt spec add ./path/to/custom.toml
 ```
 
-This creates `~/.config/transrcpt/specs/tiny.toml` and automatically registers `tiny` on `transrcpt`'s search path. Verify it shows up:
+This creates `~/.config/transcrpt/specs/tiny.toml` and automatically registers `tiny` on `transcrpt`'s search path. Verify and manage your specs:
 
 ```bash
-transrcpt specs
-transrcpt check tiny
+transcrpt spec list
+transcrpt spec info tiny
+transcrpt spec use tiny
+transcrpt check tiny
 ```
 
 ---
@@ -46,7 +52,7 @@ Notice the key syntactic traits:
 
 ---
 
-## Step 3: Write `~/.config/transrcpt/specs/tiny.toml`
+## Step 3: Write `~/.config/transcrpt/specs/tiny.toml`
 
 ```toml
 [meta]
@@ -230,15 +236,15 @@ run = ["{bin}"]
 Save your test program to `hello.tiny` and inspect every stage of the pipeline:
 
 ```bash
-transrcpt check tiny
-transrcpt lint tiny
-transrcpt fix tiny --dry-run
-transrcpt tokens tiny hello.tiny
-transrcpt ast tiny hello.tiny
-transrcpt emit tiny hello.tiny
-transrcpt lint tiny hello.tiny
-transrcpt fix tiny hello.tiny --dry-run
-transrcpt run tiny hello.tiny
+transcrpt check tiny
+transcrpt lint tiny
+transcrpt fix tiny --dry-run
+transcrpt tokens tiny hello.tiny
+transcrpt ast tiny hello.tiny
+transcrpt emit tiny hello.tiny
+transcrpt lint tiny hello.tiny
+transcrpt fix tiny hello.tiny --dry-run
+transcrpt run tiny hello.tiny
 ```
 
 ### Tips for Authoring Specs

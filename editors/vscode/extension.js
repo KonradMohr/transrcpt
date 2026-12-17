@@ -29,7 +29,7 @@ class LspClient {
     });
 
     this.proc.on('exit', (code) => {
-      this.output.appendLine(`transrcpt lsp exited with code ${code}`);
+      this.output.appendLine(`transcrpt lsp exited with code ${code}`);
       this.proc = null;
       this.initialized = false;
       this.openedDocs.clear();
@@ -119,7 +119,7 @@ class LspClient {
           ? vscode.DiagnosticSeverity.Warning
           : vscode.DiagnosticSeverity.Error;
         const diag = new vscode.Diagnostic(range, d.message, sev);
-        diag.source = d.source || 'transrcpt';
+        diag.source = d.source || 'transcrpt';
         if (d.code !== undefined) diag.code = d.code;
         return diag;
       });
@@ -213,6 +213,18 @@ class LspClient {
   }
 }
 
+function execCli(execPath, cliArgs) {
+  return new Promise((resolve, reject) => {
+    execFile(execPath, cliArgs, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error((stderr || stdout || err.message).trim()));
+      } else {
+        resolve(stdout);
+      }
+    });
+  });
+}
+
 function toVscodeEdits(edits) {
   return (edits || []).map((e) => new vscode.TextEdit(
     new vscode.Range(
@@ -224,10 +236,10 @@ function toVscodeEdits(edits) {
 }
 
 function activate(context) {
-  const output = vscode.window.createOutputChannel('transrcpt');
-  const diagnostics = vscode.languages.createDiagnosticCollection('transrcpt');
-  const config = vscode.workspace.getConfiguration('transrcpt');
-  const execPath = config.get('executablePath', 'transrcpt');
+  const output = vscode.window.createOutputChannel('transcrpt');
+  const diagnostics = vscode.languages.createDiagnosticCollection('transcrpt');
+  const config = vscode.workspace.getConfiguration('transcrpt');
+  const execPath = config.get('executablePath', 'transcrpt');
 
   const client = new LspClient(execPath, diagnostics, output);
   client.start();
@@ -256,7 +268,7 @@ function activate(context) {
     vscode.workspace.onWillSaveTextDocument((event) => {
       const doc = event.document;
       if (doc.uri.scheme !== 'file') return;
-      const autoFix = vscode.workspace.getConfiguration('transrcpt').get('autoFixOnSave', true);
+      const autoFix = vscode.workspace.getConfiguration('transcrpt').get('autoFixOnSave', true);
       if (!autoFix) return;
       event.waitUntil((async () => {
         try {
@@ -370,7 +382,7 @@ function activate(context) {
         }
       }
     ),
-    vscode.commands.registerCommand('transrcpt.fixFile', async () => {
+    vscode.commands.registerCommand('transcrpt.fixFile', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) return;
       const doc = editor.document;
@@ -381,37 +393,118 @@ function activate(context) {
       });
       const vsEdits = toVscodeEdits(edits);
       if (vsEdits.length === 0) {
-        vscode.window.showInformationMessage('transrcpt: No auto-fixes needed.');
+        vscode.window.showInformationMessage('transcrpt: No auto-fixes needed.');
         return;
       }
       const wsEdit = new vscode.WorkspaceEdit();
       wsEdit.set(doc.uri, vsEdits);
       await vscode.workspace.applyEdit(wsEdit);
     }),
-    vscode.commands.registerCommand('transrcpt.runFile', async () => {
+    vscode.commands.registerCommand('transcrpt.runFile', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) return;
       const doc = editor.document;
       if (doc.isDirty) await doc.save();
       const filePath = doc.uri.fsPath;
-      const extMatch = /\.([^.]+)$/.exec(filePath);
-      const specGuess = extMatch && extMatch[1] === 'lisp' ? 'lisp2rs' : 'py2rs';
       const firstLine = doc.lineAt(0).text;
-      const dirMatch = /transrcpt:\s*([A-Za-z0-9_.-]+)/.exec(firstLine);
-      const specName = dirMatch ? dirMatch[1] : specGuess;
+      const dirMatch = /(?:transcrpt|transrcpt):\s*([A-Za-z0-9_.-]+)/.exec(firstLine);
+      const runArgs = dirMatch ? ['run', dirMatch[1], filePath] : ['run', filePath];
 
       output.show(true);
-      output.appendLine(`$ ${execPath} run ${specName} ${filePath}`);
-      execFile(execPath, ['run', specName, filePath], (err, stdout, stderr) => {
+      output.appendLine(`$ ${execPath} ${runArgs.join(' ')}`);
+      execFile(execPath, runArgs, (err, stdout, stderr) => {
         if (stdout) output.append(stdout);
         if (stderr) output.append(stderr);
         if (err) output.appendLine(`[exit error] ${err.message}`);
       });
     }),
-    vscode.commands.registerCommand('transrcpt.restartLsp', async () => {
+    vscode.commands.registerCommand('transcrpt.restartLsp', async () => {
       client.stop();
       await client.start();
-      vscode.window.showInformationMessage('transrcpt language server restarted.');
+      vscode.window.showInformationMessage('transcrpt language server restarted.');
+    }),
+    vscode.commands.registerCommand('transcrpt.selectSpec', async () => {
+      try {
+        const raw = await execCli(execPath, ['spec', 'list', '--json']);
+        const specs = JSON.parse(raw);
+        if (!Array.isArray(specs) || specs.length === 0) {
+          vscode.window.showInformationMessage('transcrpt: No specs found.');
+          return;
+        }
+        const picks = specs.map((s) => ({
+          label: s.is_default ? `$(check) ${s.name}` : s.name,
+          description: `${s.source_ext || '?'} -> ${s.target_ext || '?'} [${s.origin}]`,
+          detail: s.description || s.path,
+          specName: s.name
+        }));
+        const chosen = await vscode.window.showQuickPick(picks, {
+          placeHolder: 'Select active default TOML spec for its source extension'
+        });
+        if (!chosen) return;
+        const msg = await execCli(execPath, ['spec', 'use', chosen.specName]);
+        for (const doc of vscode.workspace.textDocuments) {
+          if (doc.uri.scheme === 'file') client.didChange(doc);
+        }
+        vscode.window.showInformationMessage(msg.trim());
+      } catch (err) {
+        vscode.window.showErrorMessage(`transcrpt: ${err.message}`);
+      }
+    }),
+    vscode.commands.registerCommand('transcrpt.addSpec', async () => {
+      try {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          filters: { 'TOML Specs': ['toml'] },
+          openLabel: 'Add TOML Spec'
+        });
+        if (!picked || picked.length === 0) return;
+        const msg = await execCli(execPath, ['spec', 'add', picked[0].fsPath, '--force']);
+        for (const doc of vscode.workspace.textDocuments) {
+          if (doc.uri.scheme === 'file') client.didChange(doc);
+        }
+        vscode.window.showInformationMessage(msg.trim());
+      } catch (err) {
+        vscode.window.showErrorMessage(`transcrpt: ${err.message}`);
+      }
+    }),
+    vscode.commands.registerCommand('transcrpt.newSpec', async () => {
+      try {
+        const name = await vscode.window.showInputBox({
+          prompt: 'Enter a name for the new TOML spec (saved to ~/.config/transcrpt/specs/)',
+          placeHolder: 'mylang'
+        });
+        if (!name || !name.trim()) return;
+        await execCli(execPath, ['spec', 'new', name.trim()]);
+        const specPath = (await execCli(execPath, ['spec', 'path', name.trim()])).trim();
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(specPath));
+        await vscode.window.showTextDocument(doc);
+      } catch (err) {
+        vscode.window.showErrorMessage(`transcrpt: ${err.message}`);
+      }
+    }),
+    vscode.commands.registerCommand('transcrpt.openSpec', async () => {
+      try {
+        const raw = await execCli(execPath, ['spec', 'list', '--json']);
+        const specs = JSON.parse(raw);
+        if (!Array.isArray(specs) || specs.length === 0) {
+          vscode.window.showInformationMessage('transcrpt: No specs found.');
+          return;
+        }
+        const picks = specs.map((s) => ({
+          label: s.name,
+          description: `${s.source_ext || '?'} -> ${s.target_ext || '?'} [${s.origin}]`,
+          detail: s.path,
+          specPath: s.path
+        }));
+        const chosen = await vscode.window.showQuickPick(picks, {
+          placeHolder: 'Choose a TOML spec file to open'
+        });
+        if (!chosen) return;
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(chosen.specPath));
+        await vscode.window.showTextDocument(doc);
+      } catch (err) {
+        vscode.window.showErrorMessage(`transcrpt: ${err.message}`);
+      }
     }),
     { dispose: () => client.stop() }
   );

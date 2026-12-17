@@ -1,16 +1,16 @@
 use std::path::Path;
 use std::process::Command;
 
-use transrcpt::spec::LangSpec;
-use transrcpt::toolchain::{compile_output, run_target, TempWorkdir};
-use transrcpt::transpile_str;
+use transcrpt::spec::LangSpec;
+use transcrpt::toolchain::{compile_output, run_target, TempWorkdir};
+use transcrpt::transpile_str;
 
-fn run_with_transrcpt(spec_path: &str, src_path: &str) -> String {
+fn run_with_transcrpt(spec_path: &str, src_path: &str) -> String {
     let spec = LangSpec::from_file(Path::new(spec_path)).unwrap();
     let source = std::fs::read_to_string(src_path).unwrap();
     let emitted = transpile_str(&spec, &source).unwrap();
 
-    let work = TempWorkdir::new("transrcpt_e2e").unwrap();
+    let work = TempWorkdir::new("transcrpt_e2e").unwrap();
     let out_file = work.dir.join(format!("output{}", spec.meta.target_ext));
     let bin_file = work.dir.join("program");
     std::fs::write(&out_file, &emitted).unwrap();
@@ -41,7 +41,7 @@ fn e2e_py2rs_matches_python3_stdout() {
         "examples/classes.pyrs",
     ] {
         let py_out = run_with_python3(path);
-        let rs_out = run_with_transrcpt("specs/py2rs.toml", path);
+        let rs_out = run_with_transcrpt("specs/py2rs.toml", path);
         assert_eq!(rs_out, py_out, "py2rs mismatch on {path}");
     }
 }
@@ -54,13 +54,13 @@ fn e2e_py2js_matches_python3_stdout() {
         "examples/classes.pyrs",
     ] {
         let py_out = run_with_python3(path);
-        let js_out = run_with_transrcpt("specs/py2js.toml", path);
+        let js_out = run_with_transcrpt("specs/py2js.toml", path);
         assert_eq!(js_out, py_out, "py2js mismatch on {path}");
     }
 }
 
 #[test]
 fn e2e_lisp2rs_compiles_and_runs() {
-    let out = run_with_transrcpt("specs/lisp2rs.toml", "examples/math.lisp");
+    let out = run_with_transcrpt("specs/lisp2rs.toml", "examples/math.lisp");
     assert_eq!(out, "fact(6) = 720 fib(10) = 55\ncheck: true\n");
 }

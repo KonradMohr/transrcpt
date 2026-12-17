@@ -54,7 +54,7 @@ fn read_diagnostics_for_uri(reader: &mut BufReader<ChildStdout>, uri: &str) -> V
 
 #[test]
 fn lsp_supports_pyrs_completion_hover_diagnostics_and_autofix() {
-    let bin = env!("CARGO_BIN_EXE_transrcpt");
+    let bin = env!("CARGO_BIN_EXE_transcrpt");
     let mut child = Command::new(bin)
         .arg("lsp")
         .stdin(Stdio::piped())

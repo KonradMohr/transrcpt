@@ -1,0 +1,116 @@
+# Logic-first hardware example compiling to SystemVerilog (.sv)
+
+# 1. Wire bundle (packed struct)
+bundle BusMsg:
+    valid
+    data: bits(8)
+
+# 2. Truth table combinational circuit
+circuit HalfAdder(a, b) -> (sum, carry):
+    table (a, b) -> (sum, carry):
+        0, 0 -> 0, 0
+        0, 1 -> 1, 0
+        1, 0 -> 1, 0
+        1, 1 -> 0, 1
+
+# 3. Gate-and-wire composition
+circuit FullAdder(a, b, cin) -> (sum, cout):
+    wire p = a XOR b
+    sum  = p XOR cin
+    cout = (a AND b) OR (p AND cin)
+
+# 4. Hierarchical wiring with sub-circuits
+circuit Adder2Bit(a: bits(2), b: bits(2), cin) -> (sum: bits(2), cout):
+    wire c1
+    connect FullAdder as fa0(a: a[0], b: b[0], cin: cin) -> (sum: sum[0], cout: c1)
+    connect FullAdder as fa1(a: a[1], b: b[1], cin: c1)  -> (sum: sum[1], cout: cout)
+
+# 5. Arithmetic + Boolean ALU with truth-table selector
+circuit LogicALU(a: bits(8), b: bits(8), op: bits(2)) -> (res: bits(8), zero):
+    table op -> res:
+        0 -> a + b
+        1 -> a - b
+        2 -> a AND b
+        3 -> a XOR b
+    zero = res == 0
+
+# 6. Parameterized register counter
+circuit Counter[WIDTH = 8](clk, rst, en) -> (count: bits(WIDTH)):
+    reg count on clk, reset rst = 0 <- MUX(en, count, count + 1)
+
+# 7. Declarative Finite State Machine
+fsm Traffic(clk, rst, go, car) -> (red, yellow, green):
+    states: RED, GREEN, YELLOW
+    reset -> RED
+
+    RED    -> GREEN  when go
+    GREEN  -> YELLOW when car
+    YELLOW -> RED    always
+
+    output:
+        red    = state == RED
+        yellow = state == YELLOW
+        green  = state == GREEN
+
+# 8. Self-checking simulation testbench
+test LogicDemoTB:
+    wire a2: bits(2)
+    wire b2: bits(2)
+    wire s2: bits(2)
+    wire cout2
+
+    wire alu_a: bits(8)
+    wire alu_b: bits(8)
+    wire alu_op: bits(2)
+    wire alu_res: bits(8)
+    wire alu_z
+
+    wire clk = 0
+    wire rst = 1
+    wire en = 0
+    wire go = 0
+    wire car = 0
+    wire cnt: bits(8)
+    wire red, yellow, green
+
+    connect Adder2Bit as u_add2(a: a2, b: b2, cin: LOW) -> (sum: s2, cout: cout2)
+    connect LogicALU as u_alu(a: alu_a, b: alu_b, op: alu_op) -> (res: alu_res, zero: alu_z)
+    connect Counter[WIDTH = 8] as u_cnt(clk: clk, rst: rst, en: en) -> (count: cnt)
+    connect Traffic as u_fsm(clk: clk, rst: rst, go: go, car: car) -> (red: red, yellow: yellow, green: green)
+
+    clock clk every 5
+
+    simulate:
+        # Verify 2-bit gate adder (2 + 3 = 5 -> sum=1, cout=1)
+        a2 = 2
+        b2 = 3
+        wait 1
+        assert s2 == 1 AND cout2 == 1
+
+        # Verify ALU operations & boolean gates
+        alu_a = 0x0F
+        alu_b = 0b0011
+        alu_op = 2
+        wait 1
+        assert alu_res == 3 AND alu_z == 0
+
+        alu_op = 3
+        wait 1
+        assert alu_res == 0x0C
+
+        # Verify Counter + FSM across clock ticks
+        tick clk
+        assert red == 1 AND cnt == 0
+
+        rst = 0
+        en = 1
+        go = 1
+        tick clk
+        assert green == 1 AND cnt == 1
+
+        car = 1
+        tick 2 clk
+        assert red == 1 AND cnt == 3
+
+        print("LOGIC_DEMO_OK add_cout=%0d alu_res=0x%02x cnt=%0d", cout2, alu_res, cnt)
+        done

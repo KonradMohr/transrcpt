@@ -40,6 +40,8 @@ const KNOWN_FILTERS: &[&str] = &[
     "join",
     "map",
     "default",
+    "wrap",
+    "replace",
     "map_type",
     "emit_op",
     "builtin",

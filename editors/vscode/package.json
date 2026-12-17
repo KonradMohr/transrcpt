@@ -1,9 +1,9 @@
 {
-  "name": "transrcpt-vscode",
-  "displayName": "transrcpt Language Support & Auto-Corrector",
-  "description": "Live autocomplete, hover, diagnostics, and auto-fix for transrcpt custom languages and TOML specs",
+  "name": "transcrpt-vscode",
+  "displayName": "transcrpt Language Support & Auto-Corrector",
+  "description": "Live autocomplete, hover, diagnostics, and auto-fix for transcrpt custom languages and TOML specs",
   "version": "0.1.0",
-  "publisher": "transrcpt",
+  "publisher": "transcrpt",
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -20,12 +20,12 @@
     "languages": [
       {
         "id": "pyrs",
-        "aliases": ["PyRS (transrcpt)", "pyrs"],
+        "aliases": ["PyRS (transcrpt)", "pyrs"],
         "extensions": [".pyrs"],
         "configuration": "./language-configuration.json"
       },
       {
-        "id": "transrcpt-lisp",
+        "id": "transcrpt-lisp",
         "aliases": ["Transrcpt Lisp", "lisp"],
         "extensions": [".lisp"]
       }
@@ -39,30 +39,46 @@
     ],
     "commands": [
       {
-        "command": "transrcpt.fixFile",
-        "title": "transrcpt: Auto-Fix Current File"
+        "command": "transcrpt.fixFile",
+        "title": "transcrpt: Auto-Fix Current File"
       },
       {
-        "command": "transrcpt.runFile",
-        "title": "transrcpt: Run Current File"
+        "command": "transcrpt.runFile",
+        "title": "transcrpt: Run Current File"
       },
       {
-        "command": "transrcpt.restartLsp",
-        "title": "transrcpt: Restart Language Server"
+        "command": "transcrpt.restartLsp",
+        "title": "transcrpt: Restart Language Server"
+      },
+      {
+        "command": "transcrpt.selectSpec",
+        "title": "transcrpt: Select Active TOML Spec"
+      },
+      {
+        "command": "transcrpt.addSpec",
+        "title": "transcrpt: Add TOML Spec File..."
+      },
+      {
+        "command": "transcrpt.newSpec",
+        "title": "transcrpt: Create New TOML Spec"
+      },
+      {
+        "command": "transcrpt.openSpec",
+        "title": "transcrpt: Open TOML Spec File"
       }
     ],
     "configuration": {
-      "title": "transrcpt",
+      "title": "transcrpt",
       "properties": {
-        "transrcpt.executablePath": {
+        "transcrpt.executablePath": {
           "type": "string",
-          "default": "transrcpt",
-          "description": "Path to the transrcpt executable"
+          "default": "transcrpt",
+          "description": "Path to the transcrpt executable"
         },
-        "transrcpt.autoFixOnSave": {
+        "transcrpt.autoFixOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically apply transrcpt auto-fixes on save for supported files"
+          "description": "Automatically apply transcrpt auto-fixes on save for supported files"
         }
       }
     }

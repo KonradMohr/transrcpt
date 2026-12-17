@@ -1,6 +1,6 @@
 # TOML Language Spec Reference
 
-Every `transrcpt` language definition is a TOML file composed of six sections plus optional inheritance (`extends`).
+Every `transcrpt` language definition is a TOML file composed of six sections plus optional inheritance (`extends`).
 
 ```toml
 extends = "py2rs.toml"   # optional path relative to this spec file
@@ -23,7 +23,7 @@ target_ext = ".rs"
 description = "Statically typed Python-like language transpiled to idiomatic Rust"
 ```
 
-- `target_ext` is used by `transrcpt build` and `transrcpt run` when writing the intermediate emitted file.
+- `target_ext` is used by `transcrpt build` and `transcrpt run` when writing the intermediate emitted file.
 
 ---
 
@@ -236,7 +236,7 @@ Rules for each AST node kind (or token kind like `STRING`) are checked in order;
 
 ## 6. `[toolchain]`
 
-Optional external commands invoked by `transrcpt build` and `transrcpt run`.
+Optional external commands invoked by `transcrpt build` and `transcrpt run`.
 
 ```toml
 [toolchain]

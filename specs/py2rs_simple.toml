@@ -1,0 +1,156 @@
+# Human-readable Pattern-by-Example Python-to-Rust spec (~75 lines vs 578 lines!)
+
+[language]
+name     = "py2rs_simple"
+from     = ".pyrs"
+to       = ".rs"
+blocks   = "indent"
+comments = "#"
+strings  = ['"', "'", 'f"']
+target   = "rust"
+prelude  = "preludes/typed_py_helpers.rs"
+description = "Compact Pattern-by-Example typed Python-to-Rust spec"
+
+[types]
+int  = "i64"
+float = "f64"
+str  = "String"
+bool = "bool"
+None = "()"
+list = "Vec<$1>"
+dict = "HashMap<$1, $2>"
+
+[precedence]
+1 = "or"
+2 = "and"
+3 = "prefix not"
+4 = "chain == != <= >= < > in 'not in'"
+5 = "+ -"
+6 = "* / // %"
+7 = "right **"
+
+[operators]
+"+"      = "py_add(($a).clone(), ($b).clone())"
+"-"      = "($a - $b)"
+"*"      = "py_mul(($a).clone(), ($b).clone())"
+"/"      = "py_truediv($a, $b)"
+"//"     = "py_floordiv($a, $b)"
+"%"      = "py_mod($a, $b)"
+"**"     = "py_pow($a, $b)"
+"=="     = "($a == $b)"
+"!="     = "($a != $b)"
+"<"      = "($a < $b)"
+"<="     = "($a <= $b)"
+">"      = "($a > $b)"
+">="     = "($a >= $b)"
+"in"     = "py_contains(&($b), &($a))"
+"not in" = "(!py_contains(&($b), &($a)))"
+"and"    = "(py_truthy(&($a)) && py_truthy(&($b)))"
+"or"     = "(py_truthy(&($a)) || py_truthy(&($b)))"
+"not"    = "(!py_truthy(&($a)))"
+
+[builtins]
+print = "py_print!($args)"
+len   = "py_len(&($1))"
+abs   = "($1).abs()"
+sum   = "py_sum(&($1))"
+range = [
+  "($1)         => py_range1($1)",
+  "($1, $2)     => py_range2($1, $2)",
+  "($1, $2, $3) => py_range3($1, $2, $3)",
+]
+
+[methods]
+append = "($self).push(($1).clone())"
+upper  = "($self).to_uppercase()"
+lower  = "($self).to_lowercase()"
+strip  = "($self).trim().to_string()"
+
+[syntax]
+param = { helper = true, rule = "$name:ident : $ty:type => mut $name: $ty" }
+elif  = { helper = true, rule = """
+  elif $cond:
+      $body
+  =>
+   else if py_truthy(&($cond)) {
+      $body
+  }
+""" }
+
+fn_def = { hoist = true, scope = "function", define_list = "params", rule = """
+  def $name:ident($params:param,*) ?[-> $ret:type]:
+      $body
+  =>
+  fn $name($params)?[ -> $ret] {
+      $body?[if $ret:
+      Default::default()]
+  }
+""" }
+
+if_stmt = """
+  if $cond:
+      $then
+  $elifs:elif*
+  ?[else:
+      $else]
+  =>
+  if py_truthy(&($cond)) {
+      $then
+  }$elifs?[ else {
+      $else
+  }]
+"""
+
+while_stmt = """
+  while $cond:
+      $body
+  =>
+  while py_truthy(&($cond)) {
+      $body
+  }
+"""
+
+for_stmt = { scope = "push", define = "var", rule = """
+  for $var:ident in $iter:
+      $body
+  =>
+  for mut $var in py_iter(&($iter)) {
+      $body
+  }
+""" }
+
+return_stmt = "return ?[$val] => return?[ ($val).clone()];"
+break_stmt  = "break => break;"
+
+aug_assign = [
+  { rule = "$target:ident += $val => py_add_assign(&mut $target, ($val).clone());" },
+  { rule = "$target:ident -= $val => $target -= $val;" },
+]
+
+assign = [
+  { when = "new $name", define = "name", rule = "$name:ident ?[: $ty:type] = $val => let mut $name?[: $ty] = ($val).clone();" },
+  { rule = "$name = ($val).clone();" },
+]
+
+[[tests]]
+name = "arithmetic_and_print"
+input = """
+x: int = 10
+y: int = 3
+print(x + y, x // y)
+"""
+expect_emit = "fn main()"
+expect_stdout = "13 3"
+
+[[tests]]
+name = "function_and_loop"
+input = """
+def add(a: int, b: int) -> int:
+    return a + b
+
+total: int = 0
+for i in range(1, 4):
+    total += add(i, 1)
+print(total)
+"""
+expect_stdout = "9"

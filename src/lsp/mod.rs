@@ -10,7 +10,7 @@ use crate::corrector::spec_lint::{fix_spec_text, lint_spec};
 use crate::corrector::Severity;
 use crate::diagnostic::TranspileError;
 use crate::lexer::Lexer;
-use crate::spec::{discover_specs, resolve_spec_path, LangSpec};
+use crate::spec::{resolve_default_spec_for_ext, resolve_spec_path, LangSpec};
 
 struct ServerState {
     docs: HashMap<String, String>,
@@ -55,7 +55,7 @@ pub fn run_stdio_lsp() -> Result<(), TranspileError> {
                         "documentFormattingProvider": true
                     },
                     "serverInfo": {
-                        "name": "transrcpt-lsp",
+                        "name": "transcrpt-lsp",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 });
@@ -260,9 +260,9 @@ fn classify_document(uri: &str, text: &str) -> DocKind {
         return DocKind::Unknown;
     }
 
-    // Check first line for `# transrcpt: <spec>` (or `// transrcpt: <spec>`, `; transrcpt: <spec>`)
+    // Check first line for `# transcrpt: <spec>` (also accepts legacy `# transrcpt: <spec>`)
     if let Some(first_line) = text.lines().next() {
-        if let Ok(re) = Regex::new(r"transrcpt:\s*([A-Za-z0-9_.-]+)") {
+        if let Ok(re) = Regex::new(r"(?:transcrpt|transrcpt):\s*([A-Za-z0-9_.-]+)") {
             if let Some(caps) = re.captures(first_line) {
                 if let Ok(spec_path) = resolve_spec_path(&caps[1]) {
                     if let Ok(spec) = LangSpec::from_file(&spec_path) {
@@ -277,21 +277,8 @@ fn classify_document(uri: &str, text: &str) -> DocKind {
         return DocKind::Unknown;
     }
     let dot_ext = format!(".{ext}");
-    let specs = discover_specs();
-    // Prefer py2rs over py2js if both match `.pyrs`
-    let mut matches: Vec<(String, LangSpec)> = Vec::new();
-    for (name, _, res) in specs {
-        if let Ok(spec) = res {
-            if spec.meta.source_ext == dot_ext {
-                matches.push((name, spec));
-            }
-        }
-    }
-    if let Some((_, py2rs)) = matches.iter().find(|(n, _)| n == "py2rs") {
-        return DocKind::Source(py2rs.clone());
-    }
-    if let Some((_, first)) = matches.into_iter().next() {
-        return DocKind::Source(first);
+    if let Some((_, _, spec)) = resolve_default_spec_for_ext(&dot_ext) {
+        return DocKind::Source(spec);
     }
 
     DocKind::Unknown
@@ -317,7 +304,7 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, text: &str) -> io::R
                         "end":   { "line": line0, "character": end_col }
                     },
                     "severity": 1,
-                    "source": "transrcpt",
+                    "source": "transcrpt",
                     "message": format!("{} (Quick Fix available)", fix.description)
                 }));
             }
@@ -345,7 +332,7 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, text: &str) -> io::R
                         "end":   { "line": line0, "character": end_col0 }
                     },
                     "severity": 1,
-                    "source": "transrcpt",
+                    "source": "transcrpt",
                     "message": err.to_string()
                 }));
             }
@@ -380,7 +367,7 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, text: &str) -> io::R
                             },
                             "severity": sev,
                             "code": issue.code,
-                            "source": "transrcpt",
+                            "source": "transcrpt",
                             "message": msg
                         }));
                     }
@@ -392,7 +379,7 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, text: &str) -> io::R
                             "end":   { "line": 0, "character": 1 }
                         },
                         "severity": 1,
-                        "source": "transrcpt",
+                        "source": "transcrpt",
                         "message": err.to_string()
                     }));
                 }
@@ -795,7 +782,7 @@ fn handle_code_action(state: &ServerState, msg: &Value) -> Value {
             }
         },
         {
-            "title": "transrcpt: Auto-fix all issues in file",
+            "title": "transcrpt: Auto-fix all issues in file",
             "kind": "source.fixAll",
             "edit": {
                 "changes": {
@@ -827,9 +814,9 @@ fn compute_full_fix(uri: &str, text: &str) -> Option<(String, String)> {
                 return None;
             }
             let title = if report.fixes.len() == 1 {
-                format!("transrcpt: {}", report.fixes[0].description)
+                format!("transcrpt: {}", report.fixes[0].description)
             } else {
-                format!("transrcpt: Fix {} issue(s)", report.fixes.len())
+                format!("transcrpt: Fix {} issue(s)", report.fixes.len())
             };
             Some((title, report.corrected))
         }
@@ -841,9 +828,9 @@ fn compute_full_fix(uri: &str, text: &str) -> Option<(String, String)> {
                 return None;
             }
             let title = if applied.len() == 1 {
-                format!("transrcpt: {}", applied[0])
+                format!("transcrpt: {}", applied[0])
             } else {
-                format!("transrcpt: Fix {} spec issue(s)", applied.len())
+                format!("transcrpt: Fix {} spec issue(s)", applied.len())
             };
             Some((title, fixed))
         }

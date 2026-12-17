@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use transrcpt::corrector::source_fix::correct_source;
-use transrcpt::corrector::spec_lint::{fix_spec_text, lint_spec};
-use transrcpt::corrector::Severity;
-use transrcpt::spec::LangSpec;
-use transrcpt::toolchain::TempWorkdir;
-use transrcpt::transpile_str;
+use transcrpt::corrector::source_fix::correct_source;
+use transcrpt::corrector::spec_lint::{fix_spec_text, lint_spec};
+use transcrpt::corrector::Severity;
+use transcrpt::spec::LangSpec;
+use transcrpt::toolchain::TempWorkdir;
+use transcrpt::transpile_str;
 
 #[test]
 fn bundled_specs_pass_lint_with_zero_errors() {
@@ -79,7 +79,7 @@ template = "{{ expr }};"
 template = "{{ val | raw }}"
 "#;
 
-    let work = TempWorkdir::new("transrcpt_spec_fix_test").unwrap();
+    let work = TempWorkdir::new("transcrpt_spec_fix_test").unwrap();
     let spec_path = work.dir.join("broken.toml");
     std::fs::write(&spec_path, broken_toml).unwrap();
     let spec = LangSpec::from_file(&spec_path).unwrap();

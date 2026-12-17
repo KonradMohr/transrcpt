@@ -133,20 +133,20 @@ pub fn run_target(
 
 pub fn workspaces_cache_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("transrcpt").join("workspaces");
+        return PathBuf::from(xdg).join("transcrpt").join("workspaces");
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(home)
             .join(".cache")
-            .join("transrcpt")
+            .join("transcrpt")
             .join("workspaces");
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
         return PathBuf::from(local)
-            .join("transrcpt")
+            .join("transcrpt")
             .join("workspaces");
     }
-    std::env::temp_dir().join("transrcpt_workspaces")
+    std::env::temp_dir().join("transcrpt_workspaces")
 }
 
 pub fn clean_workspaces() -> Result<Option<PathBuf>, TranspileError> {
@@ -178,9 +178,15 @@ pub fn parse_dependencies(
         }
     }
 
-    // 2. Optional sidecar `transrcpt.toml` in the source file's directory
+    // 2. Optional sidecar `transcrpt.toml` (or legacy `transrcpt.toml`) in the source file's directory
     if let Some(src_dir) = source_path.and_then(|p| p.parent()) {
-        let project_cfg = src_dir.join("transrcpt.toml");
+        let primary_cfg = src_dir.join("transcrpt.toml");
+        let legacy_cfg = src_dir.join("transrcpt.toml");
+        let project_cfg = if primary_cfg.is_file() {
+            primary_cfg
+        } else {
+            legacy_cfg
+        };
         if project_cfg.is_file() {
             let content = std::fs::read_to_string(&project_cfg).map_err(|e| {
                 TranspileError::Io(format!(
@@ -291,7 +297,8 @@ pub fn build_source(
             &ctx,
             Some(&ws.project_dir),
         )?;
-        run_opt_cmd(proj.compile.as_ref(), &ctx, Some(&ws.project_dir))?;
+        run_opt_cmd(proj.compile.as_ref(), &ctx, Some(&ws.project_dir))
+            .map_err(|e| attach_source_map_hint(e, source_path, source, emitted))?;
 
         if let Some(out_bin_tpl) = &proj.output_bin {
             let expanded = substitute_cmd_with_ctx(&[out_bin_tpl.clone()], &ctx);
@@ -308,7 +315,7 @@ pub fn build_source(
         return Ok(abs_bin);
     }
 
-    let work = TempWorkdir::new("transrcpt_build")?;
+    let work = TempWorkdir::new("transcrpt_build")?;
     let ext = if spec.meta.target_ext.is_empty() {
         ".out"
     } else {
@@ -327,7 +334,8 @@ pub fn build_source(
         dep_flags: &dep_flags,
     };
     run_opt_cmd(spec.toolchain.format.as_ref(), &ctx, None)?;
-    run_opt_cmd(spec.toolchain.compile.as_ref(), &ctx, None)?;
+    run_opt_cmd(spec.toolchain.compile.as_ref(), &ctx, None)
+        .map_err(|e| attach_source_map_hint(e, source_path, source, emitted))?;
     if spec.toolchain.compile.as_ref().is_none_or(|c| c.is_empty()) {
         copy_artifact(&out_file, &abs_bin)?;
     }
@@ -376,7 +384,8 @@ pub fn run_source(
             &ctx,
             Some(&ws.project_dir),
         )?;
-        run_opt_cmd(proj.compile.as_ref(), &ctx, Some(&ws.project_dir))?;
+        run_opt_cmd(proj.compile.as_ref(), &ctx, Some(&ws.project_dir))
+            .map_err(|e| attach_source_map_hint(e, source_path, source, emitted))?;
 
         let run_cmd = proj
             .run
@@ -389,10 +398,11 @@ pub fn run_source(
                 )
             })?;
         let args = substitute_cmd_with_ctx(run_cmd, &ctx);
-        return run_command_in(&args, None);
+        return run_command_in(&args, None)
+            .map_err(|e| attach_source_map_hint(e, source_path, source, emitted));
     }
 
-    let work = TempWorkdir::new("transrcpt_run")?;
+    let work = TempWorkdir::new("transcrpt_run")?;
     let ext = if spec.meta.target_ext.is_empty() {
         ".out"
     } else {
@@ -414,12 +424,108 @@ pub fn run_source(
         dep_flags: &dep_flags,
     };
     run_opt_cmd(spec.toolchain.format.as_ref(), &ctx, None)?;
-    run_opt_cmd(spec.toolchain.compile.as_ref(), &ctx, None)?;
+    run_opt_cmd(spec.toolchain.compile.as_ref(), &ctx, None)
+        .map_err(|e| attach_source_map_hint(e, source_path, source, emitted))?;
     let run_cmd = spec.toolchain.run.as_ref().ok_or_else(|| {
         TranspileError::Toolchain("No [toolchain].run command configured in spec".to_string())
     })?;
     let args = substitute_cmd_with_ctx(run_cmd, &ctx);
     run_command_in(&args, None)
+        .map_err(|e| attach_source_map_hint(e, source_path, source, emitted))
+}
+
+fn attach_source_map_hint(
+    err: TranspileError,
+    source_path: &Path,
+    source: &str,
+    emitted: &str,
+) -> TranspileError {
+    let TranspileError::Toolchain(mut msg) = err else {
+        return err;
+    };
+    let Some(gen_line_num) = extract_error_line(&msg) else {
+        return TranspileError::Toolchain(msg);
+    };
+    let emitted_lines: Vec<&str> = emitted.lines().collect();
+    let Some(gen_line) = gen_line_num
+        .checked_sub(1)
+        .and_then(|idx| emitted_lines.get(idx))
+        .map(|s| s.trim())
+    else {
+        return TranspileError::Toolchain(msg);
+    };
+    if gen_line.is_empty() {
+        return TranspileError::Toolchain(msg);
+    }
+
+    let gen_tokens = extract_line_tokens(gen_line);
+    if gen_tokens.is_empty() {
+        return TranspileError::Toolchain(msg);
+    }
+
+    let mut best_line: Option<(usize, usize, &str)> = None;
+    for (idx, src_line) in source.lines().enumerate() {
+        let trimmed = src_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut score = 0usize;
+        for tok in &gen_tokens {
+            if trimmed.contains(tok.as_str()) {
+                score += if tok.len() >= 4 { 2 } else { 1 };
+            }
+        }
+        if score > 0
+            && best_line
+                .as_ref()
+                .is_none_or(|(_, best_score, _)| score > *best_score)
+        {
+            best_line = Some((idx + 1, score, trimmed));
+        }
+    }
+
+    if let Some((src_line_num, _, src_text)) = best_line {
+        msg.push_str(&format!(
+            "\nSource mapping hint: generated line {gen_line_num} likely came from {}:{src_line_num}: {src_text}",
+            source_path.display()
+        ));
+    }
+    TranspileError::Toolchain(msg)
+}
+
+fn extract_error_line(msg: &str) -> Option<usize> {
+    let re = regex::Regex::new(r"(?::(\d+):|\bline\s+(\d+)\b)").ok()?;
+    let caps = re.captures(msg)?;
+    let m = caps.get(1).or_else(|| caps.get(2))?;
+    m.as_str().parse::<usize>().ok()
+}
+
+fn extract_line_tokens(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in line.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if cur.len() >= 2 && !is_common_target_kw(&cur) && !out.contains(&cur) {
+                out.push(cur.clone());
+            }
+            cur.clear();
+        }
+    }
+    if cur.len() >= 2 && !is_common_target_kw(&cur) && !out.contains(&cur) {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_common_target_kw(tok: &str) -> bool {
+    matches!(
+        tok,
+        "let" | "mut" | "fn" | "return" | "if" | "else" | "for" | "in" | "while" | "pub" | "struct"
+            | "impl" | "println" | "format" | "clone" | "to_string" | "String" | "i64" | "f64"
+            | "bool" | "const" | "var" | "function" | "console" | "log"
+    )
 }
 
 struct PreparedWorkspace {

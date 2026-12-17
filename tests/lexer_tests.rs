@@ -1,6 +1,6 @@
 use std::path::Path;
-use transrcpt::lexer::{InterpPart, Lexer};
-use transrcpt::spec::{BlockCommentSpec, BlockStyle, LangSpec, LexerSpec, StringSpec};
+use transcrpt::lexer::{InterpPart, Lexer};
+use transcrpt::spec::{BlockCommentSpec, BlockStyle, LangSpec, LexerSpec, StringSpec};
 
 #[test]
 fn lex_indent_dedent_and_newline_suppression() {

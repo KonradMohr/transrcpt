@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Transcrpt Studio
+Comment=Visual workbench for building and testing transcrpt TOML languages
+Exec=transcrpt-studio %f
+Icon=transcrpt-studio
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=transcrpt-studio

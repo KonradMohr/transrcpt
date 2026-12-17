@@ -1,6 +1,6 @@
 [meta]
 name = "copperhead"
-version = "0.8.1"
+version = "0.9.0"
 source_ext = ".cp"
 target_ext = ".rs"
 description = "Copperhead: 1:1 typed Python by default with opt-in Rust 2024 systems capabilities, lazy runtime, and Cargo crate support"
@@ -21,14 +21,14 @@ keywords = [
   "True", "False", "None"
 ]
 symbols = [
+  "&mut",
   "**=", "//=", "<<=", ">>=", "..=", "..", "::",
   "**", "//", "<<", ">>",
   "==", "!=", "<=", ">=",
   "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "->",
   ":", ";", ",", ".", "(", ")", "[", "]", "{", "}", "=",
   "+", "-", "*", "/", "%", "<", ">",
-  "&", "|", "^", "~", "!", "@", "`",
-  "&mut"
+  "&", "|", "^", "~", "!", "@", "`"
 ]
 
 [[lexer.strings]]
@@ -79,20 +79,32 @@ kind = "STRING"
 open = "'"
 close = "'"
 
+# Order matters: typed float -> untyped float -> typed int -> untyped int.
+# Supports underscores, scientific notation, hex/bin/oct prefixes, and Rust type suffixes.
+[[lexer.numbers]]
+kind = "TYPED_FLOAT"
+pattern = "\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*(?:[eE][+-]?\\d(?:_?\\d)*)?|[eE][+-]?\\d(?:_?\\d)*)(?:f32|f64)"
+
 [[lexer.numbers]]
 kind = "FLOAT"
-pattern = "\\d+\\.\\d+(?:[eE][+-]?\\d+)?"
+pattern = "\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*(?:[eE][+-]?\\d(?:_?\\d)*)?|[eE][+-]?\\d(?:_?\\d)*)"
+
+[[lexer.numbers]]
+kind = "TYPED_INT"
+pattern = "(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|\\d(?:_?\\d)*)(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)"
 
 [[lexer.numbers]]
 kind = "INT"
-pattern = "\\d+"
+pattern = "(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|\\d(?:_?\\d)*)"
 
 [grammar]
 entry = "program"
 
 [grammar.rules]
 program          = "stmts:stmt* EOF"
-stmt             = { pattern = "use_stmt | const_stmt | trait_def | impl_trait_def | impl_def | enum_def | tuple_struct_def | class_def | fn_def | if_stmt | match_stmt | while_stmt | loop_stmt | for_iter_tuple_stmt | for_iter_stmt | for_tuple_stmt | for_stmt | return_stmt | break_stmt | continue_stmt | pass_stmt | assert_stmt | let_typed_assign | let_assign | mut_typed_assign | mut_assign | typed_assign | deref_assign | aug_assign | attr_assign | index_assign | assign | expr_stmt", transparent = true }
+# Single-var for loops precede tuple for loops so tuple loops only match 2+ bindings
+# while registering every unpacked identifier via define_list.
+stmt             = { pattern = "use_stmt | const_stmt | trait_def | impl_trait_def | impl_def | enum_def | tuple_struct_def | class_def | fn_def | if_stmt | match_stmt | while_stmt | loop_stmt | for_iter_stmt | for_iter_tuple_stmt | for_stmt | for_tuple_stmt | return_stmt | break_stmt | continue_stmt | pass_stmt | assert_stmt | let_typed_assign | let_assign | mut_typed_assign | mut_assign | typed_assign | deref_aug_assign | deref_assign | aug_assign | attr_assign | index_assign | assign | expr_stmt", transparent = true }
 block            = { pattern = "NEWLINE INDENT stmts:stmt+ DEDENT", transparent = true }
 
 use_stmt         = "'use' path:use_path alias:use_alias? NEWLINE"
@@ -100,7 +112,7 @@ use_alias        = "'as' name:IDENT"
 use_path         = "head:IDENT rest:use_seg*"
 use_seg          = { pattern = "use_glob | use_group | use_ident", transparent = true }
 use_glob         = "'::' '*'"
-use_group        = "'::' '{' items:sep1(IDENT, ',') '}'"
+use_group        = "'::' '{' items:sep_trailing(IDENT, ',') '}'"
 use_ident        = "'::' name:IDENT"
 
 const_stmt       = "'const' name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
@@ -143,9 +155,13 @@ unit_variant     = "attrs:attr_decl* name:IDENT NEWLINE"
 # Tuple/newtype structs (e.g., struct Velocity(Vec2))
 tuple_struct_def = "attrs:attr_decl* ('class' | 'struct') name:IDENT generics:generic_params? '(' fields:sep1(type_expr, ',') ')' NEWLINE"
 
-# Supports empty marker structs via optional pass_stmt
-class_def        = "attrs:attr_decl* ('class' | 'struct') name:IDENT generics:generic_params? ':' NEWLINE INDENT body_pass:pass_stmt? fields:field_decl* init:init_def? methods:method_def* DEDENT"
+# Supports empty marker structs via optional pass_stmt.
+# Supports both Python-style `def __init__(self, ...):` (uses Default) and
+# Default-free Rust-style `def __init__(...) -> Self:` returning a struct literal directly.
+class_def        = "attrs:attr_decl* ('class' | 'struct') name:IDENT generics:generic_params? ':' NEWLINE INDENT body_pass:pass_stmt? fields:field_decl* init:class_init? methods:method_def* DEDENT"
+class_init       = { pattern = "init_ret_def | init_def", transparent = true }
 field_decl       = "name:IDENT ':' ty:type_expr NEWLINE"
+init_ret_def     = "'def' '__init__' '(' params:sep_trailing(param, ',') ')' '->' ret:type_expr ':' body:block"
 init_def         = "'def' '__init__' '(' params:sep_trailing(init_param, ',') ')' ':' body:block"
 init_param       = { pattern = "param | self_param", transparent = true }
 self_param       = "name:'self'"
@@ -170,11 +186,14 @@ case_arm         = "'case' pat:pattern guard:('if' expr)? ':' body:block"
 
 while_stmt       = "'while' cond:expr ':' body:block"
 loop_stmt        = "'loop' ':' body:block"
+
+# Loop variable node lets define_list register every identifier in tuple unpacking.
+loop_var         = "name:IDENT"
 # Raw Rust IntoIterator loops via `in move <expr>:` (e.g., query.iter_mut())
-for_iter_tuple_stmt = "'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' 'move' iter:expr ':' body:block"
-for_iter_stmt    = "'for' var:IDENT 'in' 'move' iter:expr ':' body:block"
-for_tuple_stmt   = "'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' iter:expr ':' body:block"
-for_stmt         = "'for' var:IDENT 'in' iter:expr ':' body:block"
+for_iter_stmt       = "'for' var:IDENT 'in' 'move' iter:expr ':' body:block"
+for_iter_tuple_stmt = "'for' vars:sep1(loop_var, ',') 'in' 'move' iter:expr ':' body:block"
+for_stmt            = "'for' var:IDENT 'in' iter:expr ':' body:block"
+for_tuple_stmt      = "'for' vars:sep1(loop_var, ',') 'in' iter:expr ':' body:block"
 
 return_stmt      = "'return' value:expr? NEWLINE"
 break_stmt       = "'break' value:expr? NEWLINE"
@@ -190,10 +209,12 @@ variant_pat      = "name:IDENT '(' args:sep(pattern, ',') ')'"
 path_pat         = "head:IDENT '::' tail:sep1(IDENT, '::')"
 tuple_pat        = "'(' first:pattern ',' rest:sep_trailing(pattern, ',') ')'"
 range_pat        = "start:pat_bound op:('..=' | '..') end:pat_bound"
-pat_bound        = { pattern = "neg_int_pat | int_lit", transparent = true }
+# Unsuffixed pattern integer bounds let match work with any integer scrutinee type (i32, u32, usize, i64, ...).
+pat_bound        = { pattern = "neg_int_pat | typed_int_lit | pat_int_lit", transparent = true }
 neg_int_pat      = "'-' val:INT"
+pat_int_lit      = "val:INT"
 pat_str_lit      = "val:STRING"
-lit_pat          = { pattern = "pat_str_lit | float_lit | int_lit | bool_lit | none_lit", transparent = true }
+lit_pat          = { pattern = "pat_str_lit | typed_float_lit | float_lit | typed_int_lit | pat_int_lit | bool_lit | none_lit", transparent = true }
 wildcard_pat     = "'_'"
 mut_bind_pat     = "'mut' name:IDENT"
 bind_pat         = "name:IDENT"
@@ -203,14 +224,17 @@ let_assign       = "'let' is_mut:'mut'? name:IDENT '=' !'=' value:expr NEWLINE"
 mut_typed_assign = "'mut' name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
 mut_assign       = "'mut' name:IDENT '=' !'=' value:expr NEWLINE"
 typed_assign     = "name:IDENT ':' ty:type_expr '=' !'=' value:expr NEWLINE"
+deref_aug_assign = "'*' target:aug_target op:('+=' | '-=' | '*=' | '/=' | '//=' | '%=' | '**=' | '<<=' | '>>=' | '&=' | '|=' | '^=') value:expr NEWLINE"
 deref_assign     = "'*' target:aug_target '=' !'=' value:expr NEWLINE"
 aug_assign       = "target:aug_target op:('+=' | '-=' | '*=' | '/=' | '//=' | '%=' | '**=' | '<<=' | '>>=' | '&=' | '|=' | '^=') value:expr NEWLINE"
 aug_target       = { pattern = "attr_chain | ident_expr", transparent = true }
-attr_chain       = "head:IDENT '.' tail:sep1(IDENT, '.')"
+attr_field       = { pattern = "IDENT | INT", transparent = true }
+attr_chain       = "head:IDENT '.' tail:sep1(attr_field, '.')"
 attr_assign      = "target:attr_chain '=' !'=' value:expr NEWLINE"
 index_assign     = "target:aug_target '[' index:expr ']' '=' !'=' value:expr NEWLINE"
 assign           = "name:IDENT '=' !'=' value:expr NEWLINE"
 expr_stmt        = "expr:expr NEWLINE"
+
 type_expr        = { pattern = "ref_mut_type_short | ref_mut_type | ref_type | array_type | slice_type | unit_type | tuple_type | dyn_type | path_generic_type | generic_type | none_type | path_type | simple_type", transparent = true }
 ref_mut_type_short = "'&mut' inner:type_expr"
 ref_mut_type     = "'&' lt:lifetime? 'mut' inner:type_expr"
@@ -230,10 +254,10 @@ type_arg         = { pattern = "lifetime | type_expr", transparent = true }
 
 lambda_expr      = "'lambda' is_move:'move'? params:sep_trailing(lambda_param, ',') ':' body:expr"
 lambda_param     = "name:IDENT ty:(':' type_expr)?"
-list_comp_tuple  = "'[' body:expr 'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' iter:expr cond:('if' expr)? ']'"
 list_comp        = "'[' body:expr 'for' var:IDENT 'in' iter:expr cond:('if' expr)? ']'"
-dict_comp_tuple  = "'{' key:expr ':' val:expr 'for' first:IDENT ',' rest:sep1(IDENT, ',') 'in' iter:expr cond:('if' expr)? '}'"
+list_comp_tuple  = "'[' body:expr 'for' vars:sep1(loop_var, ',') 'in' iter:expr cond:('if' expr)? ']'"
 dict_comp        = "'{' key:expr ':' val:expr 'for' var:IDENT 'in' iter:expr cond:('if' expr)? '}'"
+dict_comp_tuple  = "'{' key:expr ':' val:expr 'for' vars:sep1(loop_var, ',') 'in' iter:expr cond:('if' expr)? '}'"
 list_lit         = "'[' items:sep_trailing(expr, ',') ']'"
 dict_lit         = "'{' entries:sep_trailing(dict_entry, ',') '}'"
 dict_entry       = "key:expr ':' val:expr"
@@ -243,7 +267,9 @@ paren_expr       = { pattern = "'(' inner:expr ')'", transparent = true }
 fstring_lit      = { pattern = "val:FSTRING", transparent = true }
 slice_str_lit    = "val:SLICE_STRING"
 str_lit          = "val:STRING"
+typed_float_lit  = "val:TYPED_FLOAT"
 float_lit        = "val:FLOAT"
+typed_int_lit    = "val:TYPED_INT"
 int_lit          = "val:INT"
 bool_lit         = "val:('True' | 'False')"
 none_lit         = "val:'None'"
@@ -273,10 +299,10 @@ ident_expr       = { pattern = "name:IDENT", transparent = true }
 rule_name = "expr"
 atoms = [
   "lambda_expr",
-  "list_comp_tuple",
   "list_comp",
-  "dict_comp_tuple",
+  "list_comp_tuple",
   "dict_comp",
+  "dict_comp_tuple",
   "list_lit",
   "dict_lit",
   "unit_lit",
@@ -285,7 +311,9 @@ atoms = [
   "fstring_lit",
   "slice_str_lit",
   "str_lit",
+  "typed_float_lit",
   "float_lit",
+  "typed_int_lit",
   "int_lit",
   "bool_lit",
   "none_lit",
@@ -353,11 +381,60 @@ target_node = "init_def"
 from = "self"
 to = "__self"
 
+# Escape Rust 2024 reserved/keyword identifiers that are common valid Python names.
 [[transforms]]
 kind = "rewrite_ident_in_node"
 target_node = "program"
 from = "gen"
 to = "r#gen"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "box"
+to = "r#box"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "ref"
+to = "r#ref"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "fn"
+to = "r#fn"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "mod"
+to = "r#mod"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "yield"
+to = "r#yield"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "final"
+to = "r#final"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "override"
+to = "r#override"
+
+[[transforms]]
+kind = "rewrite_ident_in_node"
+target_node = "program"
+from = "do"
+to = "r#do"
 
 [emit]
 scope_mode = "block"
@@ -378,9 +455,12 @@ macro_rules! cp_arg {
     (Some($e:expr)) => { Some($e) };
     (Ok($e:expr)) => { Ok($e) };
     (Err($e:expr)) => { Err($e) };
+    (Box::new($e:expr)) => { Box::new($e) };
+    (vec![$($tt:tt)*]) => { vec![$($tt)*] };
     (cp_move!($e:expr)) => { $e };
     (($e:expr)?) => { ($e)? };
     (($first:expr, $($rest:expr),* $(,)?)) => { ($first, $($rest),*) };
+    ($lit:literal) => { $lit };
     ($e:expr) => { ($e).clone() };
 }
 
@@ -391,14 +471,14 @@ pub trait PyDisplay {
     }
 }
 
-impl PyDisplay for i64 { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for i32 { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for u8 { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for u32 { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for u64 { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for usize { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for f32 { fn py_fmt(&self) -> String { self.to_string() } }
-impl PyDisplay for char { fn py_fmt(&self) -> String { self.to_string() } }
+macro_rules! cp_impl_display_tostring {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyDisplay for $t { fn py_fmt(&self) -> String { self.to_string() } })+
+    };
+}
+
+cp_impl_display_tostring!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, char);
+
 impl PyDisplay for () { fn py_fmt(&self) -> String { "None".to_string() } }
 
 impl PyDisplay for f64 {
@@ -444,6 +524,10 @@ impl<T: PyDisplay> PyDisplay for [T] {
     }
 }
 
+impl<T: PyDisplay, const N: usize> PyDisplay for [T; N] {
+    fn py_fmt(&self) -> String { self.as_slice().py_fmt() }
+}
+
 impl<T: PyDisplay> PyDisplay for Vec<T> {
     fn py_fmt(&self) -> String { self.as_slice().py_fmt() }
 }
@@ -482,6 +566,12 @@ impl<K: PyDisplay, V: PyDisplay> PyDisplay for HashMap<K, V> {
     }
 }
 
+impl<A: PyDisplay> PyDisplay for (A,) {
+    fn py_fmt(&self) -> String {
+        format!("({},)", self.0.py_repr())
+    }
+}
+
 impl<A: PyDisplay, B: PyDisplay> PyDisplay for (A, B) {
     fn py_fmt(&self) -> String {
         format!("({}, {})", self.0.py_repr(), self.1.py_repr())
@@ -491,6 +581,18 @@ impl<A: PyDisplay, B: PyDisplay> PyDisplay for (A, B) {
 impl<A: PyDisplay, B: PyDisplay, C: PyDisplay> PyDisplay for (A, B, C) {
     fn py_fmt(&self) -> String {
         format!("({}, {}, {})", self.0.py_repr(), self.1.py_repr(), self.2.py_repr())
+    }
+}
+
+impl<A: PyDisplay, B: PyDisplay, C: PyDisplay, D: PyDisplay> PyDisplay for (A, B, C, D) {
+    fn py_fmt(&self) -> String {
+        format!(
+            "({}, {}, {}, {})",
+            self.0.py_repr(),
+            self.1.py_repr(),
+            self.2.py_repr(),
+            self.3.py_repr()
+        )
     }
 }
 
@@ -514,19 +616,22 @@ pub trait PyTruthy {
     fn py_truthy(&self) -> bool;
 }
 
+macro_rules! cp_impl_truthy_int {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyTruthy for $t { fn py_truthy(&self) -> bool { *self != 0 } })+
+    };
+}
+
+cp_impl_truthy_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+
 impl PyTruthy for bool { fn py_truthy(&self) -> bool { *self } }
 impl PyTruthy for () { fn py_truthy(&self) -> bool { false } }
-impl PyTruthy for i64 { fn py_truthy(&self) -> bool { *self != 0 } }
-impl PyTruthy for i32 { fn py_truthy(&self) -> bool { *self != 0 } }
-impl PyTruthy for u8 { fn py_truthy(&self) -> bool { *self != 0 } }
-impl PyTruthy for u32 { fn py_truthy(&self) -> bool { *self != 0 } }
-impl PyTruthy for u64 { fn py_truthy(&self) -> bool { *self != 0 } }
-impl PyTruthy for usize { fn py_truthy(&self) -> bool { *self != 0 } }
 impl PyTruthy for f64 { fn py_truthy(&self) -> bool { *self != 0.0 } }
 impl PyTruthy for f32 { fn py_truthy(&self) -> bool { *self != 0.0 } }
 impl PyTruthy for str { fn py_truthy(&self) -> bool { !self.is_empty() } }
 impl PyTruthy for String { fn py_truthy(&self) -> bool { !self.is_empty() } }
 impl<T> PyTruthy for [T] { fn py_truthy(&self) -> bool { !self.is_empty() } }
+impl<T, const N: usize> PyTruthy for [T; N] { fn py_truthy(&self) -> bool { N != 0 } }
 impl<T> PyTruthy for Vec<T> { fn py_truthy(&self) -> bool { !self.is_empty() } }
 impl<K, V> PyTruthy for HashMap<K, V> { fn py_truthy(&self) -> bool { !self.is_empty() } }
 impl<T> PyTruthy for Option<T> { fn py_truthy(&self) -> bool { self.is_some() } }
@@ -545,6 +650,7 @@ pub trait PyLen {
 impl PyLen for str { fn py_len(&self) -> i64 { self.chars().count() as i64 } }
 impl PyLen for String { fn py_len(&self) -> i64 { self.chars().count() as i64 } }
 impl<T> PyLen for [T] { fn py_len(&self) -> i64 { self.len() as i64 } }
+impl<T, const N: usize> PyLen for [T; N] { fn py_len(&self) -> i64 { N as i64 } }
 impl<T> PyLen for Vec<T> { fn py_len(&self) -> i64 { self.len() as i64 } }
 impl<K, V> PyLen for HashMap<K, V> { fn py_len(&self) -> i64 { self.len() as i64 } }
 impl<T: PyLen + ?Sized> PyLen for &T { fn py_len(&self) -> i64 { (**self).py_len() } }
@@ -677,6 +783,16 @@ impl<T: Clone> PyIter for [T] {
     }
 }
 
+impl<T: Clone, const N: usize> PyIter for [T; N] {
+    type Item = T;
+    type Iter<'a> = std::iter::Cloned<std::slice::Iter<'a, T>>
+    where
+        T: 'a;
+    fn py_iter(&self) -> Self::Iter<'_> {
+        self.as_slice().iter().cloned()
+    }
+}
+
 impl<T: Clone> PyIter for Vec<T> {
     type Item = T;
     type Iter<'a> = std::iter::Cloned<std::slice::Iter<'a, T>>
@@ -776,13 +892,44 @@ impl<T: Clone> PyGet<i64> for [T] {
     fn py_get(&self, idx: i64) -> T {
         let n = self.len() as i64;
         let i = if idx < 0 { n + idx } else { idx };
+        if i < 0 || i >= n {
+            panic!("IndexError: list index out of range");
+        }
         self[i as usize].clone()
+    }
+}
+
+impl<T: Clone> PyGet<usize> for [T] {
+    type Output = T;
+    fn py_get(&self, idx: usize) -> T {
+        self.get(idx).expect("IndexError: list index out of range").clone()
+    }
+}
+
+impl<T: Clone, const N: usize> PyGet<i64> for [T; N] {
+    type Output = T;
+    fn py_get(&self, idx: i64) -> T {
+        self.as_slice().py_get(idx)
+    }
+}
+
+impl<T: Clone, const N: usize> PyGet<usize> for [T; N] {
+    type Output = T;
+    fn py_get(&self, idx: usize) -> T {
+        self.as_slice().py_get(idx)
     }
 }
 
 impl<T: Clone> PyGet<i64> for Vec<T> {
     type Output = T;
     fn py_get(&self, idx: i64) -> T {
+        self.as_slice().py_get(idx)
+    }
+}
+
+impl<T: Clone> PyGet<usize> for Vec<T> {
+    type Output = T;
+    fn py_get(&self, idx: usize) -> T {
         self.as_slice().py_get(idx)
     }
 }
@@ -813,6 +960,13 @@ impl<K: Eq + Hash, V: Clone> PyGet<K> for HashMap<K, V> {
     }
 }
 
+impl<V: Clone> PyGet<&str> for HashMap<String, V> {
+    type Output = V;
+    fn py_get(&self, key: &str) -> V {
+        self.get(key).expect("KeyError").clone()
+    }
+}
+
 impl<C: PyGet<K> + ?Sized, K> PyGet<K> for &C {
     type Output = C::Output;
     fn py_get(&self, key: K) -> C::Output { (**self).py_get(key) }
@@ -835,12 +989,42 @@ impl<T> PySet<i64, T> for [T] {
     fn py_set(&mut self, idx: i64, val: T) {
         let n = self.len() as i64;
         let i = if idx < 0 { n + idx } else { idx };
+        if i < 0 || i >= n {
+            panic!("IndexError: list assignment index out of range");
+        }
         self[i as usize] = val;
+    }
+}
+
+impl<T> PySet<usize, T> for [T] {
+    fn py_set(&mut self, idx: usize, val: T) {
+        if idx >= self.len() {
+            panic!("IndexError: list assignment index out of range");
+        }
+        self[idx] = val;
+    }
+}
+
+impl<T, const N: usize> PySet<i64, T> for [T; N] {
+    fn py_set(&mut self, idx: i64, val: T) {
+        self.as_mut_slice().py_set(idx, val);
+    }
+}
+
+impl<T, const N: usize> PySet<usize, T> for [T; N] {
+    fn py_set(&mut self, idx: usize, val: T) {
+        self.as_mut_slice().py_set(idx, val);
     }
 }
 
 impl<T> PySet<i64, T> for Vec<T> {
     fn py_set(&mut self, idx: i64, val: T) {
+        self.as_mut_slice().py_set(idx, val);
+    }
+}
+
+impl<T> PySet<usize, T> for Vec<T> {
+    fn py_set(&mut self, idx: usize, val: T) {
         self.as_mut_slice().py_set(idx, val);
     }
 }
@@ -867,7 +1051,7 @@ pub trait PySlice {
 fn normalize_slice_bounds(len: i64, start: Option<i64>, stop: Option<i64>, step: i64) -> Vec<usize> {
     let mut out = Vec::new();
     if step == 0 {
-        panic!("slice step cannot be zero");
+        panic!("ValueError: slice step cannot be zero");
     }
     let clamp = |v: i64, lo: i64, hi: i64| v.max(lo).min(hi);
     if step > 0 {
@@ -905,6 +1089,13 @@ impl<T: Clone> PySlice for [T] {
     fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Vec<T> {
         let indices = normalize_slice_bounds(self.len() as i64, start, stop, step.unwrap_or(1));
         indices.into_iter().map(|i| self[i].clone()).collect()
+    }
+}
+
+impl<T: Clone, const N: usize> PySlice for [T; N] {
+    type Output = Vec<T>;
+    fn py_slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> Vec<T> {
+        self.as_slice().py_slice(start, stop, step)
     }
 }
 
@@ -957,6 +1148,10 @@ impl<T: PartialEq> PyContains<T> for [T] {
     fn py_contains(&self, item: &T) -> bool { self.contains(item) }
 }
 
+impl<T: PartialEq, const N: usize> PyContains<T> for [T; N] {
+    fn py_contains(&self, item: &T) -> bool { self.as_slice().contains(item) }
+}
+
 impl<T: PartialEq> PyContains<T> for Vec<T> {
     fn py_contains(&self, item: &T) -> bool { self.contains(item) }
 }
@@ -981,6 +1176,10 @@ impl<K: Eq + Hash, V> PyContains<K> for HashMap<K, V> {
     fn py_contains(&self, key: &K) -> bool { self.contains_key(key) }
 }
 
+impl<V> PyContains<&str> for HashMap<String, V> {
+    fn py_contains(&self, key: &&str) -> bool { self.contains_key(*key) }
+}
+
 impl<C: PyContains<T> + ?Sized, T> PyContains<T> for &C {
     fn py_contains(&self, item: &T) -> bool { (**self).py_contains(item) }
 }
@@ -994,19 +1193,21 @@ pub fn py_contains<C: PyContains<T> + ?Sized, T>(c: &C, item: &T) -> bool {
 }
 
 pub trait PyAdd<Rhs = Self> { type Output; fn py_add(self, rhs: Rhs) -> Self::Output; }
-impl PyAdd for i64 { type Output = i64; fn py_add(self, rhs: i64) -> i64 { self + rhs } }
-impl PyAdd for f64 { type Output = f64; fn py_add(self, rhs: f64) -> f64 { self + rhs } }
+macro_rules! cp_impl_add {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyAdd for $t { type Output = $t; fn py_add(self, rhs: $t) -> $t { self + rhs } })+
+    };
+}
+cp_impl_add!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 impl PyAdd<f64> for i64 { type Output = f64; fn py_add(self, rhs: f64) -> f64 { (self as f64) + rhs } }
 impl PyAdd<i64> for f64 { type Output = f64; fn py_add(self, rhs: i64) -> f64 { self + (rhs as f64) } }
-impl PyAdd for i32 { type Output = i32; fn py_add(self, rhs: i32) -> i32 { self + rhs } }
-impl PyAdd for u8 { type Output = u8; fn py_add(self, rhs: u8) -> u8 { self + rhs } }
-impl PyAdd for u32 { type Output = u32; fn py_add(self, rhs: u32) -> u32 { self + rhs } }
-impl PyAdd for u64 { type Output = u64; fn py_add(self, rhs: u64) -> u64 { self + rhs } }
-impl PyAdd for usize { type Output = usize; fn py_add(self, rhs: usize) -> usize { self + rhs } }
-impl PyAdd for f32 { type Output = f32; fn py_add(self, rhs: f32) -> f32 { self + rhs } }
 impl PyAdd for String {
     type Output = String;
     fn py_add(mut self, rhs: String) -> String { self.push_str(&rhs); self }
+}
+impl PyAdd<&str> for String {
+    type Output = String;
+    fn py_add(mut self, rhs: &str) -> String { self.push_str(rhs); self }
 }
 impl<T: Clone> PyAdd for Vec<T> {
     type Output = Vec<T>;
@@ -1015,44 +1216,50 @@ impl<T: Clone> PyAdd for Vec<T> {
 pub fn py_add<A: PyAdd<B>, B>(a: A, b: B) -> A::Output { a.py_add(b) }
 
 pub trait PyAddAssign<Rhs = Self> { fn py_add_assign(&mut self, rhs: Rhs); }
-impl PyAddAssign for i64 { fn py_add_assign(&mut self, rhs: i64) { *self += rhs; } }
-impl PyAddAssign for f64 { fn py_add_assign(&mut self, rhs: f64) { *self += rhs; } }
+macro_rules! cp_impl_add_assign {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyAddAssign for $t { fn py_add_assign(&mut self, rhs: $t) { *self += rhs; } })+
+    };
+}
+cp_impl_add_assign!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 impl PyAddAssign<i64> for f64 { fn py_add_assign(&mut self, rhs: i64) { *self += rhs as f64; } }
-impl PyAddAssign for i32 { fn py_add_assign(&mut self, rhs: i32) { *self += rhs; } }
-impl PyAddAssign for u8 { fn py_add_assign(&mut self, rhs: u8) { *self += rhs; } }
-impl PyAddAssign for u32 { fn py_add_assign(&mut self, rhs: u32) { *self += rhs; } }
-impl PyAddAssign for u64 { fn py_add_assign(&mut self, rhs: u64) { *self += rhs; } }
-impl PyAddAssign for usize { fn py_add_assign(&mut self, rhs: usize) { *self += rhs; } }
-impl PyAddAssign for f32 { fn py_add_assign(&mut self, rhs: f32) { *self += rhs; } }
 impl PyAddAssign for String { fn py_add_assign(&mut self, rhs: String) { self.push_str(&rhs); } }
+impl PyAddAssign<&str> for String { fn py_add_assign(&mut self, rhs: &str) { self.push_str(rhs); } }
 impl<T: Clone> PyAddAssign for Vec<T> { fn py_add_assign(&mut self, mut rhs: Vec<T>) { self.append(&mut rhs); } }
 impl<A: PyAddAssign<B>, B> PyAddAssign<B> for &mut A { fn py_add_assign(&mut self, rhs: B) { (**self).py_add_assign(rhs); } }
 pub fn py_add_assign<A: PyAddAssign<B>, B>(a: &mut A, b: B) { a.py_add_assign(b); }
 
 pub trait CpSub<Rhs = Self> { type Output; fn cp_sub(self, rhs: Rhs) -> Self::Output; }
-impl CpSub<i64> for i64 { type Output = i64; fn cp_sub(self, rhs: i64) -> i64 { self - rhs } }
-impl CpSub<f64> for f64 { type Output = f64; fn cp_sub(self, rhs: f64) -> f64 { self - rhs } }
+macro_rules! cp_impl_sub {
+    ($($t:ty),+ $(,)?) => {
+        $(impl CpSub<$t> for $t { type Output = $t; fn cp_sub(self, rhs: $t) -> $t { self - rhs } })+
+    };
+}
+cp_impl_sub!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 impl CpSub<f64> for i64 { type Output = f64; fn cp_sub(self, rhs: f64) -> f64 { (self as f64) - rhs } }
 impl CpSub<i64> for f64 { type Output = f64; fn cp_sub(self, rhs: i64) -> f64 { self - (rhs as f64) } }
-impl CpSub<i32> for i32 { type Output = i32; fn cp_sub(self, rhs: i32) -> i32 { self - rhs } }
-impl CpSub<u8> for u8 { type Output = u8; fn cp_sub(self, rhs: u8) -> u8 { self - rhs } }
-impl CpSub<u32> for u32 { type Output = u32; fn cp_sub(self, rhs: u32) -> u32 { self - rhs } }
-impl CpSub<u64> for u64 { type Output = u64; fn cp_sub(self, rhs: u64) -> u64 { self - rhs } }
-impl CpSub<usize> for usize { type Output = usize; fn cp_sub(self, rhs: usize) -> usize { self - rhs } }
-impl CpSub<f32> for f32 { type Output = f32; fn cp_sub(self, rhs: f32) -> f32 { self - rhs } }
 pub fn cp_sub<A: CpSub<B>, B>(a: A, b: B) -> A::Output { a.cp_sub(b) }
 
+pub trait CpSubAssign<Rhs = Self> { fn cp_sub_assign(&mut self, rhs: Rhs); }
+macro_rules! cp_impl_sub_assign {
+    ($($t:ty),+ $(,)?) => {
+        $(impl CpSubAssign for $t { fn cp_sub_assign(&mut self, rhs: $t) { *self -= rhs; } })+
+    };
+}
+cp_impl_sub_assign!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
+impl CpSubAssign<i64> for f64 { fn cp_sub_assign(&mut self, rhs: i64) { *self -= rhs as f64; } }
+impl<A: CpSubAssign<B>, B> CpSubAssign<B> for &mut A { fn cp_sub_assign(&mut self, rhs: B) { (**self).cp_sub_assign(rhs); } }
+pub fn cp_sub_assign<A: CpSubAssign<B>, B>(a: &mut A, b: B) { a.cp_sub_assign(b); }
+
 pub trait PyMul<Rhs = Self> { type Output; fn py_mul(self, rhs: Rhs) -> Self::Output; }
-impl PyMul<i64> for i64 { type Output = i64; fn py_mul(self, rhs: i64) -> i64 { self * rhs } }
-impl PyMul<f64> for f64 { type Output = f64; fn py_mul(self, rhs: f64) -> f64 { self * rhs } }
+macro_rules! cp_impl_mul {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyMul for $t { type Output = $t; fn py_mul(self, rhs: $t) -> $t { self * rhs } })+
+    };
+}
+cp_impl_mul!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 impl PyMul<f64> for i64 { type Output = f64; fn py_mul(self, rhs: f64) -> f64 { (self as f64) * rhs } }
 impl PyMul<i64> for f64 { type Output = f64; fn py_mul(self, rhs: i64) -> f64 { self * (rhs as f64) } }
-impl PyMul for i32 { type Output = i32; fn py_mul(self, rhs: i32) -> i32 { self * rhs } }
-impl PyMul for u8 { type Output = u8; fn py_mul(self, rhs: u8) -> u8 { self * rhs } }
-impl PyMul for u32 { type Output = u32; fn py_mul(self, rhs: u32) -> u32 { self * rhs } }
-impl PyMul for u64 { type Output = u64; fn py_mul(self, rhs: u64) -> u64 { self * rhs } }
-impl PyMul for usize { type Output = usize; fn py_mul(self, rhs: usize) -> usize { self * rhs } }
-impl PyMul for f32 { type Output = f32; fn py_mul(self, rhs: f32) -> f32 { self * rhs } }
 impl PyMul<i64> for String {
     type Output = String;
     fn py_mul(self, rhs: i64) -> String {
@@ -1091,6 +1298,39 @@ impl<T: Clone> PyMul<Vec<T>> for i64 {
 }
 pub fn py_mul<A: PyMul<B>, B>(a: A, b: B) -> A::Output { a.py_mul(b) }
 
+pub trait CpMulAssign<Rhs = Self> { fn cp_mul_assign(&mut self, rhs: Rhs); }
+macro_rules! cp_impl_mul_assign {
+    ($($t:ty),+ $(,)?) => {
+        $(impl CpMulAssign for $t { fn cp_mul_assign(&mut self, rhs: $t) { *self *= rhs; } })+
+    };
+}
+cp_impl_mul_assign!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
+impl CpMulAssign<i64> for f64 { fn cp_mul_assign(&mut self, rhs: i64) { *self *= rhs as f64; } }
+impl CpMulAssign<i64> for String {
+    fn cp_mul_assign(&mut self, rhs: i64) {
+        if rhs <= 0 {
+            self.clear();
+        } else if rhs > 1 {
+            *self = self.repeat(rhs as usize);
+        }
+    }
+}
+impl<T: Clone> CpMulAssign<i64> for Vec<T> {
+    fn cp_mul_assign(&mut self, rhs: i64) {
+        if rhs <= 0 {
+            self.clear();
+        } else if rhs > 1 {
+            let snapshot = self.clone();
+            self.reserve(snapshot.len() * (rhs as usize - 1));
+            for _ in 1..rhs {
+                self.extend(snapshot.iter().cloned());
+            }
+        }
+    }
+}
+impl<A: CpMulAssign<B>, B> CpMulAssign<B> for &mut A { fn cp_mul_assign(&mut self, rhs: B) { (**self).cp_mul_assign(rhs); } }
+pub fn cp_mul_assign<A: CpMulAssign<B>, B>(a: &mut A, b: B) { a.cp_mul_assign(b); }
+
 pub trait PyTrueDiv<Rhs = Self> { type Output; fn py_truediv(self, rhs: Rhs) -> Self::Output; }
 impl PyTrueDiv for i64 { type Output = f64; fn py_truediv(self, rhs: i64) -> f64 { (self as f64) / (rhs as f64) } }
 impl PyTrueDiv for f64 { type Output = f64; fn py_truediv(self, rhs: f64) -> f64 { self / rhs } }
@@ -1100,14 +1340,28 @@ impl PyTrueDiv for f32 { type Output = f32; fn py_truediv(self, rhs: f32) -> f32
 pub fn py_truediv<A: PyTrueDiv<B>, B>(a: A, b: B) -> A::Output { a.py_truediv(b) }
 
 pub trait PyFloorDiv<Rhs = Self> { type Output; fn py_floordiv(self, rhs: Rhs) -> Self::Output; }
-impl PyFloorDiv for i64 {
-    type Output = i64;
-    fn py_floordiv(self, rhs: i64) -> i64 {
-        let q = self / rhs;
-        let r = self % rhs;
-        if r != 0 && ((r < 0) != (rhs < 0)) { q - 1 } else { q }
-    }
+macro_rules! cp_impl_floordiv_signed {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyFloorDiv for $t {
+            type Output = $t;
+            fn py_floordiv(self, rhs: $t) -> $t {
+                let q = self / rhs;
+                let r = self % rhs;
+                if r != 0 && ((r < 0) != (rhs < 0)) { q - 1 } else { q }
+            }
+        })+
+    };
 }
+macro_rules! cp_impl_floordiv_unsigned {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyFloorDiv for $t {
+            type Output = $t;
+            fn py_floordiv(self, rhs: $t) -> $t { self / rhs }
+        })+
+    };
+}
+cp_impl_floordiv_signed!(i8, i16, i32, i64, i128, isize);
+cp_impl_floordiv_unsigned!(u8, u16, u32, u64, u128, usize);
 impl PyFloorDiv for f64 { type Output = f64; fn py_floordiv(self, rhs: f64) -> f64 { (self / rhs).floor() } }
 impl PyFloorDiv for f32 { type Output = f32; fn py_floordiv(self, rhs: f32) -> f32 { (self / rhs).floor() } }
 impl PyFloorDiv<f64> for i64 { type Output = f64; fn py_floordiv(self, rhs: f64) -> f64 { ((self as f64) / rhs).floor() } }
@@ -1115,13 +1369,27 @@ impl PyFloorDiv<i64> for f64 { type Output = f64; fn py_floordiv(self, rhs: i64)
 pub fn py_floordiv<A: PyFloorDiv<B>, B>(a: A, b: B) -> A::Output { a.py_floordiv(b) }
 
 pub trait PyMod<Rhs = Self> { type Output; fn py_mod(self, rhs: Rhs) -> Self::Output; }
-impl PyMod for i64 {
-    type Output = i64;
-    fn py_mod(self, rhs: i64) -> i64 {
-        let r = self % rhs;
-        if r != 0 && ((r < 0) != (rhs < 0)) { r + rhs } else { r }
-    }
+macro_rules! cp_impl_mod_signed {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyMod for $t {
+            type Output = $t;
+            fn py_mod(self, rhs: $t) -> $t {
+                let r = self % rhs;
+                if r != 0 && ((r < 0) != (rhs < 0)) { r + rhs } else { r }
+            }
+        })+
+    };
 }
+macro_rules! cp_impl_mod_unsigned {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyMod for $t {
+            type Output = $t;
+            fn py_mod(self, rhs: $t) -> $t { self % rhs }
+        })+
+    };
+}
+cp_impl_mod_signed!(i8, i16, i32, i64, i128, isize);
+cp_impl_mod_unsigned!(u8, u16, u32, u64, u128, usize);
 impl PyMod for f64 {
     type Output = f64;
     fn py_mod(self, rhs: f64) -> f64 {
@@ -1154,15 +1422,29 @@ impl PyMod<i64> for f64 {
 pub fn py_mod<A: PyMod<B>, B>(a: A, b: B) -> A::Output { a.py_mod(b) }
 
 pub trait PyPow<Rhs = Self> { type Output; fn py_pow(self, rhs: Rhs) -> Self::Output; }
-impl PyPow<i64> for i64 {
-    type Output = i64;
-    fn py_pow(self, rhs: i64) -> i64 {
-        if rhs < 0 {
-            panic!("ValueError: negative integer exponent requires float base (use float(a) ** b)");
-        }
-        self.pow(rhs as u32)
-    }
+macro_rules! cp_impl_pow_signed {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyPow<$t> for $t {
+            type Output = $t;
+            fn py_pow(self, rhs: $t) -> $t {
+                if rhs < 0 {
+                    panic!("ValueError: negative integer exponent requires float base (use float(a) ** b)");
+                }
+                self.pow(rhs as u32)
+            }
+        })+
+    };
 }
+macro_rules! cp_impl_pow_unsigned {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyPow<$t> for $t {
+            type Output = $t;
+            fn py_pow(self, rhs: $t) -> $t { self.pow(rhs as u32) }
+        })+
+    };
+}
+cp_impl_pow_signed!(i8, i16, i32, i64, i128, isize);
+cp_impl_pow_unsigned!(u8, u16, u32, u64, u128, usize);
 impl PyPow<f64> for f64 { type Output = f64; fn py_pow(self, rhs: f64) -> f64 { self.powf(rhs) } }
 impl PyPow<f32> for f32 { type Output = f32; fn py_pow(self, rhs: f32) -> f32 { self.powf(rhs) } }
 impl PyPow<f64> for i64 { type Output = f64; fn py_pow(self, rhs: f64) -> f64 { (self as f64).powf(rhs) } }
@@ -1173,6 +1455,7 @@ pub trait CpTrueDivAssign<Rhs = Self> { fn cp_truediv_assign(&mut self, rhs: Rhs
 impl CpTrueDivAssign<f64> for f64 { fn cp_truediv_assign(&mut self, rhs: f64) { *self /= rhs; } }
 impl CpTrueDivAssign<i64> for f64 { fn cp_truediv_assign(&mut self, rhs: i64) { *self /= rhs as f64; } }
 impl CpTrueDivAssign<f32> for f32 { fn cp_truediv_assign(&mut self, rhs: f32) { *self /= rhs; } }
+impl<A: CpTrueDivAssign<B>, B> CpTrueDivAssign<B> for &mut A { fn cp_truediv_assign(&mut self, rhs: B) { (**self).cp_truediv_assign(rhs); } }
 pub fn cp_truediv_assign<A: CpTrueDivAssign<B>, B>(a: &mut A, b: B) { a.cp_truediv_assign(b); }
 
 pub trait CpRound { fn cp_round(&self) -> i64; }
@@ -1182,33 +1465,31 @@ impl CpRound for f32 { fn cp_round(&self) -> i64 { self.round() as i64 } }
 pub fn cp_round<T: CpRound>(v: &T) -> i64 { v.cp_round() }
 
 pub trait PyToInt { fn py_int(&self) -> i64; }
-impl PyToInt for i64 { fn py_int(&self) -> i64 { *self } }
-impl PyToInt for i32 { fn py_int(&self) -> i64 { *self as i64 } }
-impl PyToInt for u8 { fn py_int(&self) -> i64 { *self as i64 } }
-impl PyToInt for u32 { fn py_int(&self) -> i64 { *self as i64 } }
-impl PyToInt for u64 { fn py_int(&self) -> i64 { *self as i64 } }
-impl PyToInt for usize { fn py_int(&self) -> i64 { *self as i64 } }
-impl PyToInt for f64 { fn py_int(&self) -> i64 { *self as i64 } }
-impl PyToInt for f32 { fn py_int(&self) -> i64 { *self as i64 } }
+macro_rules! cp_impl_to_int {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyToInt for $t { fn py_int(&self) -> i64 { *self as i64 } })+
+    };
+}
+cp_impl_to_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 impl PyToInt for bool { fn py_int(&self) -> i64 { if *self { 1 } else { 0 } } }
 impl PyToInt for str { fn py_int(&self) -> i64 { self.trim().parse::<i64>().unwrap() } }
 impl PyToInt for String { fn py_int(&self) -> i64 { self.as_str().py_int() } }
 impl<T: PyToInt + ?Sized> PyToInt for &T { fn py_int(&self) -> i64 { (**self).py_int() } }
+impl<T: PyToInt + ?Sized> PyToInt for &mut T { fn py_int(&self) -> i64 { (**self).py_int() } }
 pub fn py_int<T: PyToInt + ?Sized>(v: &T) -> i64 { v.py_int() }
 
 pub trait PyToFloat { fn py_float(&self) -> f64; }
-impl PyToFloat for i64 { fn py_float(&self) -> f64 { *self as f64 } }
-impl PyToFloat for i32 { fn py_float(&self) -> f64 { *self as f64 } }
-impl PyToFloat for u8 { fn py_float(&self) -> f64 { *self as f64 } }
-impl PyToFloat for u32 { fn py_float(&self) -> f64 { *self as f64 } }
-impl PyToFloat for u64 { fn py_float(&self) -> f64 { *self as f64 } }
-impl PyToFloat for usize { fn py_float(&self) -> f64 { *self as f64 } }
-impl PyToFloat for f64 { fn py_float(&self) -> f64 { *self } }
-impl PyToFloat for f32 { fn py_float(&self) -> f64 { *self as f64 } }
+macro_rules! cp_impl_to_float {
+    ($($t:ty),+ $(,)?) => {
+        $(impl PyToFloat for $t { fn py_float(&self) -> f64 { *self as f64 } })+
+    };
+}
+cp_impl_to_float!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
 impl PyToFloat for bool { fn py_float(&self) -> f64 { if *self { 1.0 } else { 0.0 } } }
 impl PyToFloat for str { fn py_float(&self) -> f64 { self.trim().parse::<f64>().unwrap() } }
 impl PyToFloat for String { fn py_float(&self) -> f64 { self.as_str().py_float() } }
 impl<T: PyToFloat + ?Sized> PyToFloat for &T { fn py_float(&self) -> f64 { (**self).py_float() } }
+impl<T: PyToFloat + ?Sized> PyToFloat for &mut T { fn py_float(&self) -> f64 { (**self).py_float() } }
 pub fn py_float<T: PyToFloat + ?Sized>(v: &T) -> f64 { v.py_float() }
 
 pub fn py_split(s: &str, sep: &str) -> Vec<String> {
@@ -1290,7 +1571,7 @@ pub fn cp_chr(n: i64) -> String {
     char::from_u32(n as u32).expect("chr() arg not in range").to_string()
 }
 """
-file_template = """#![allow(unused_variables, unused_mut, dead_code, non_snake_case, unused_parens, unreachable_code)]
+file_template = """#![allow(unused_variables, unused_mut, dead_code, non_snake_case, unused_parens)]
 {{ sections.imports }}
 {{ prelude }}
 
@@ -1308,11 +1589,17 @@ str = "String"
 str_slice = "str"
 bool = "bool"
 None = "()"
+i8 = "i8"
+i16 = "i16"
 i32 = "i32"
 i64 = "i64"
+i128 = "i128"
+isize = "isize"
 u8 = "u8"
+u16 = "u16"
 u32 = "u32"
 u64 = "u64"
+u128 = "u128"
 usize = "usize"
 f32 = "f32"
 f64 = "f64"
@@ -1387,11 +1674,17 @@ print = "py_print!({{args}})"
 "float/1" = "py_float(&({{0}}))"
 "str/1" = "py_fmt(&({{0}}))"
 "bool/1" = "py_truthy(&({{0}}))"
+"i8/1" = "(({{0}}) as i8)"
+"i16/1" = "(({{0}}) as i16)"
 "i32/1" = "(({{0}}) as i32)"
 "i64/1" = "(({{0}}) as i64)"
+"i128/1" = "(({{0}}) as i128)"
+"isize/1" = "(({{0}}) as isize)"
 "u8/1" = "(({{0}}) as u8)"
+"u16/1" = "(({{0}}) as u16)"
 "u32/1" = "(({{0}}) as u32)"
 "u64/1" = "(({{0}}) as u64)"
+"u128/1" = "(({{0}}) as u128)"
 "usize/1" = "(({{0}}) as usize)"
 "f32/1" = "(({{0}}) as f32)"
 "f64/1" = "(({{0}}) as f64)"
@@ -1455,6 +1748,11 @@ template = "::{ {{ items | join(\", \") }} }"
 
 [[emit.rules.use_ident]]
 template = "::{{ name | raw }}"
+
+[[emit.rules.const_stmt]]
+section = "declarations"
+when = "kind(value) == \"int_lit\""
+template = "const {{ name | raw }}: {{ ty }} = {{ value.val | raw }};"
 
 [[emit.rules.const_stmt]]
 section = "declarations"
@@ -1541,21 +1839,13 @@ template = "fn {{ name | raw }}{{ generics }}({{ params | join(\", \") }}) -> {{
 [[emit.rules.trait_method_sig]]
 template = "fn {{ name | raw }}{{ generics }}({{ params | join(\", \") }});"
 
-[[emit.rules.trait_method_default]]
-when = "exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
-scope = "function"
-define_list = "params"
-template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
-{{ body | indent(4) }}
-}"""
-
+# No trailing unreachable!() — rustc enforces return exhaustiveness at compile time.
 [[emit.rules.trait_method_default]]
 when = "exists(ret)"
 scope = "function"
 define_list = "params"
 template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
 {{ body | indent(4) }}
-    unreachable!()
 }"""
 
 [[emit.rules.trait_method_default]]
@@ -1634,6 +1924,7 @@ template = """{{ attrs }}
 [[emit.rules.unit_variant]]
 template = "{{ name | raw }},"
 
+# Tuple structs no longer force Default so they can wrap enums and non-Default crate types.
 [[emit.rules.tuple_struct_def]]
 section = "declarations"
 when = "exists(generics) and not is_empty(attrs)"
@@ -1654,12 +1945,49 @@ struct {{ name | raw }}({{ fields | map("pub $item") | join(", ") }});"""
 
 [[emit.rules.tuple_struct_def]]
 section = "declarations"
-template = """#[derive(Clone, Debug, PartialEq, Default)]
+template = """#[derive(Clone, Debug, PartialEq)]
 struct {{ name | raw }}({{ fields | map("pub $item") | join(", ") }});
 impl PyDisplay for {{ name | raw }} {
     fn py_fmt(&self) -> String {
         format!("{:?}", self)
     }
+}"""
+
+# Class/struct emission:
+# - Only derives Default automatically when using Python-style `def __init__(self, ...):`
+#   without custom attributes.
+# - Plain structs and `def __init__(...) -> Self:` never force Default, allowing enum fields,
+#   non-Default crate types, and unconstrained generics.
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(generics) and exists(init) and kind(init) == \"init_def\" and not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }}{{ generics }} {
+{{ fields | indent(4) }}
+}
+impl{{ generics }} {{ name | raw }}{{ generics }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}{{ generics }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }}{{ generics }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(generics) and exists(init) and kind(init) == \"init_def\""
+template = """#[derive(Clone, Debug, PartialEq, Default)]
+struct {{ name | raw }}{{ generics }} {
+{{ fields | indent(4) }}
+}
+impl{{ generics }} {{ name | raw }}{{ generics }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}{{ generics }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }}{{ generics }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
 }"""
 
 [[emit.rules.class_def]]
@@ -1682,7 +2010,7 @@ fn {{ name | raw }}{{ generics }}({{ init.params | map("$item.name|raw: $item.ty
 section = "declarations"
 context = "class_body"
 when = "exists(generics) and exists(init)"
-template = """#[derive(Clone, Debug, PartialEq, Default)]
+template = """#[derive(Clone, Debug, PartialEq)]
 struct {{ name | raw }}{{ generics }} {
 {{ fields | indent(4) }}
 }
@@ -1727,6 +2055,43 @@ fn {{ name | raw }}{{ generics }}({{ fields | map("$item.name|raw: $item.ty") | 
 [[emit.rules.class_def]]
 section = "declarations"
 context = "class_body"
+when = "exists(init) and kind(init) == \"init_def\" and not is_empty(attrs)"
+template = """{{ attrs }}
+struct {{ name | raw }} {
+{{ fields | indent(4) }}
+}
+impl {{ name | raw }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
+when = "exists(init) and kind(init) == \"init_def\""
+template = """#[derive(Clone, Debug, PartialEq, Default)]
+struct {{ name | raw }} {
+{{ fields | indent(4) }}
+}
+impl PyDisplay for {{ name | raw }} {
+    fn py_fmt(&self) -> String {
+        format!("{:?}", self)
+    }
+}
+impl {{ name | raw }} {
+{{ init | indent(4) }}
+{{ methods | indent(4) }}
+}
+fn {{ name | raw }}({{ init.params | map("$item.name|raw: $item.ty") | join(", ") }}) -> {{ name | raw }} {
+    {{ name | raw }}::new({{ init.params | map("$item.name|raw") | join(", ") }})
+}"""
+
+[[emit.rules.class_def]]
+section = "declarations"
+context = "class_body"
 when = "exists(init) and not is_empty(attrs)"
 template = """{{ attrs }}
 struct {{ name | raw }} {
@@ -1744,7 +2109,7 @@ fn {{ name | raw }}({{ init.params | map("$item.name|raw: $item.ty") | join(", "
 section = "declarations"
 context = "class_body"
 when = "exists(init)"
-template = """#[derive(Clone, Debug, PartialEq, Default)]
+template = """#[derive(Clone, Debug, PartialEq)]
 struct {{ name | raw }} {
 {{ fields | indent(4) }}
 }
@@ -1779,7 +2144,7 @@ fn {{ name | raw }}({{ fields | map("$item.name|raw: $item.ty") | join(", ") }})
 [[emit.rules.class_def]]
 section = "declarations"
 context = "class_body"
-template = """#[derive(Clone, Debug, PartialEq, Default)]
+template = """#[derive(Clone, Debug, PartialEq)]
 struct {{ name | raw }} {
 {{ fields | indent(4) }}
 }
@@ -1798,6 +2163,14 @@ fn {{ name | raw }}({{ fields | map("$item.name|raw: $item.ty") | join(", ") }})
 [[emit.rules.field_decl]]
 template = "pub {{ name | raw }}: {{ ty }},"
 
+[[emit.rules.init_ret_def]]
+scope = "function"
+context = "fn_body"
+define_list = "params"
+template = """pub fn new({{ params | join(", ") }}) -> {{ ret }} {
+{{ body | indent(4) }}
+}"""
+
 [[emit.rules.init_def]]
 scope = "function"
 define_list = "params"
@@ -1807,15 +2180,7 @@ template = """pub fn new({{ params | map("mut $item.name|raw: $item.ty") | join(
     __self
 }"""
 
-[[emit.rules.method_def]]
-when = "in_context(\"trait_impl\") and exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
-scope = "function"
-context = "fn_body"
-define_list = "params"
-template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
-{{ body | indent(4) }}
-}"""
-
+# No trailing unreachable!() — rustc checks all return paths at compile time.
 [[emit.rules.method_def]]
 when = "in_context(\"trait_impl\") and exists(ret)"
 scope = "function"
@@ -1823,7 +2188,6 @@ context = "fn_body"
 define_list = "params"
 template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
 {{ body | indent(4) }}
-    unreachable!()
 }"""
 
 [[emit.rules.method_def]]
@@ -1836,22 +2200,12 @@ template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) {
 }"""
 
 [[emit.rules.method_def]]
-when = "exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
-scope = "function"
-context = "fn_body"
-define_list = "params"
-template = """pub fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
-{{ body | indent(4) }}
-}"""
-
-[[emit.rules.method_def]]
 when = "exists(ret)"
 scope = "function"
 context = "fn_body"
 define_list = "params"
 template = """pub fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
 {{ body | indent(4) }}
-    unreachable!()
 }"""
 
 [[emit.rules.method_def]]
@@ -1877,27 +2231,7 @@ template = "mut self"
 [[emit.rules.py_self]]
 template = "&mut self"
 
-[[emit.rules.fn_def]]
-when = "not is_empty(attrs) and exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
-section = "declarations"
-scope = "function"
-context = "fn_body"
-define_list = "params"
-template = """{{ attrs }}
-fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
-{{ body | indent(4) }}
-}"""
-
-[[emit.rules.fn_def]]
-when = "exists(ret) and (kind(ret) == \"none_type\" or kind(ret) == \"unit_type\")"
-section = "declarations"
-scope = "function"
-context = "fn_body"
-define_list = "params"
-template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> () {
-{{ body | indent(4) }}
-}"""
-
+# No trailing unreachable!() — rustc checks all return paths at compile time.
 [[emit.rules.fn_def]]
 when = "not is_empty(attrs) and exists(ret)"
 section = "declarations"
@@ -1907,7 +2241,6 @@ define_list = "params"
 template = """{{ attrs }}
 fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
 {{ body | indent(4) }}
-    unreachable!()
 }"""
 
 [[emit.rules.fn_def]]
@@ -1918,7 +2251,6 @@ context = "fn_body"
 define_list = "params"
 template = """fn {{ name | raw }}{{ generics }}({{ params | join(", ") }}) -> {{ ret }} {
 {{ body | indent(4) }}
-    unreachable!()
 }"""
 
 [[emit.rules.fn_def]]
@@ -2002,8 +2334,12 @@ template = "({{ first }}, {{ rest | join(\", \") }})"
 [[emit.rules.range_pat]]
 template = "{{ start }}{{ op | raw }}{{ end }}"
 
+# Pattern integer literals stay unsuffixed so they match i8..isize, u8..usize, and i64.
 [[emit.rules.neg_int_pat]]
-template = "-{{ val | raw }}i64"
+template = "-{{ val | raw }}"
+
+[[emit.rules.pat_int_lit]]
+template = "{{ val | raw }}"
 
 [[emit.rules.pat_str_lit]]
 template = "\"{{ val | raw | escape_str }}\""
@@ -2011,10 +2347,13 @@ template = "\"{{ val | raw | escape_str }}\""
 [[emit.rules.wildcard_pat]]
 template = "_"
 
+# Register pattern bindings in the pushed case_arm scope so reassignments don't shadow.
 [[emit.rules.mut_bind_pat]]
+define = "name"
 template = "mut {{ name | raw }}"
 
 [[emit.rules.bind_pat]]
+define = "name"
 template = "mut {{ name | raw }}"
 
 [[emit.rules.while_stmt]]
@@ -2029,12 +2368,8 @@ template = """loop {
 {{ body | indent(4) }}
 }"""
 
-[[emit.rules.for_iter_tuple_stmt]]
-scope = "push"
-define = "first"
-template = """for (mut {{ first | raw }}, {{ rest | map("mut $item") | join(", ") }}) in {{ iter }} {
-{{ body | indent(4) }}
-}"""
+[[emit.rules.loop_var]]
+template = "mut {{ name | raw }}"
 
 [[emit.rules.for_iter_stmt]]
 scope = "push"
@@ -2043,10 +2378,10 @@ template = """for mut {{ var | raw }} in {{ iter }} {
 {{ body | indent(4) }}
 }"""
 
-[[emit.rules.for_tuple_stmt]]
+[[emit.rules.for_iter_tuple_stmt]]
 scope = "push"
-define = "first"
-template = """for (mut {{ first | raw }}, {{ rest | map("mut $item") | join(", ") }}) in py_iter(&({{ iter }})) {
+define_list = "vars"
+template = """for ({{ vars | join(", ") }}) in {{ iter }} {
 {{ body | indent(4) }}
 }"""
 
@@ -2054,6 +2389,13 @@ template = """for (mut {{ first | raw }}, {{ rest | map("mut $item") | join(", "
 scope = "push"
 define = "var"
 template = """for mut {{ var | raw }} in py_iter(&({{ iter }})) {
+{{ body | indent(4) }}
+}"""
+
+[[emit.rules.for_tuple_stmt]]
+scope = "push"
+define_list = "vars"
+template = """for ({{ vars | join(", ") }}) in py_iter(&({{ iter }})) {
 {{ body | indent(4) }}
 }"""
 
@@ -2084,10 +2426,22 @@ template = "assert!(py_truthy(&({{ cond }})), \"{}\", py_fmt(&({{ msg }})));"
 [[emit.rules.assert_stmt]]
 template = "assert!(py_truthy(&({{ cond }})));"
 
+# Typed assignments with plain integer literals emit unsuffixed integers so
+# `x: u32 = 5` and `let n: usize = 0` compile without casts.
+[[emit.rules.let_typed_assign]]
+when = "exists(is_mut) and kind(value) == \"int_lit\""
+define = "name"
+template = "let mut {{ name | raw }}: {{ ty }} = {{ value.val | raw }};"
+
 [[emit.rules.let_typed_assign]]
 when = "exists(is_mut)"
 define = "name"
 template = "let mut {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
+
+[[emit.rules.let_typed_assign]]
+when = "kind(value) == \"int_lit\""
+define = "name"
+template = "let {{ name | raw }}: {{ ty }} = {{ value.val | raw }};"
 
 [[emit.rules.let_typed_assign]]
 define = "name"
@@ -2103,6 +2457,11 @@ define = "name"
 template = "let {{ name | raw }} = cp_arg!({{ value }});"
 
 [[emit.rules.mut_typed_assign]]
+when = "kind(value) == \"int_lit\""
+define = "name"
+template = "let mut {{ name | raw }}: {{ ty }} = {{ value.val | raw }};"
+
+[[emit.rules.mut_typed_assign]]
 define = "name"
 template = "let mut {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
 
@@ -2111,12 +2470,52 @@ define = "name"
 template = "let mut {{ name | raw }} = cp_arg!({{ value }});"
 
 [[emit.rules.typed_assign]]
+when = "not scope.is_defined(name) and kind(value) == \"int_lit\""
+define = "name"
+template = "let mut {{ name | raw }}: {{ ty }} = {{ value.val | raw }};"
+
+[[emit.rules.typed_assign]]
 when = "not scope.is_defined(name)"
 define = "name"
 template = "let mut {{ name | raw }}: {{ ty }} = cp_arg!({{ value }});"
 
 [[emit.rules.typed_assign]]
+when = "kind(value) == \"int_lit\""
+template = "{{ name | raw }} = {{ value.val | raw }};"
+
+[[emit.rules.typed_assign]]
 template = "{{ name | raw }} = cp_arg!({{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"+=\""
+template = "py_add_assign(&mut *({{ target }}), cp_arg!({{ value }}));"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"-=\""
+template = "cp_sub_assign(&mut *({{ target }}), {{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"*=\""
+template = "cp_mul_assign(&mut *({{ target }}), {{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"/=\""
+template = "cp_truediv_assign(&mut *({{ target }}), {{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"//=\""
+template = "*({{ target }}) = py_floordiv((*({{ target }})).clone(), {{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"%=\""
+template = "*({{ target }}) = py_mod((*({{ target }})).clone(), {{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+when = "op == \"**=\""
+template = "*({{ target }}) = py_pow((*({{ target }})).clone(), {{ value }});"
+
+[[emit.rules.deref_aug_assign]]
+template = "*({{ target }}) {{ op | raw }} {{ value }};"
 
 [[emit.rules.deref_assign]]
 template = "*({{ target }}) = cp_arg!({{ value }});"
@@ -2141,6 +2540,14 @@ template = "py_set(&mut {{ target }}, {{ index }}, cp_arg!({{ value }}));"
 [[emit.rules.aug_assign]]
 when = "op == \"+=\""
 template = "py_add_assign(&mut {{ target }}, cp_arg!({{ value }}));"
+
+[[emit.rules.aug_assign]]
+when = "op == \"-=\""
+template = "cp_sub_assign(&mut {{ target }}, {{ value }});"
+
+[[emit.rules.aug_assign]]
+when = "op == \"*=\""
+template = "cp_mul_assign(&mut {{ target }}, {{ value }});"
 
 [[emit.rules.aug_assign]]
 when = "op == \"/=\""
@@ -2251,16 +2658,17 @@ template = "{{ head | raw }}::{{ tail | join(\"::\") }}"
 [[emit.rules.simple_type]]
 template = "{{ name | map_type }}"
 
+# Wrap inline lambdas in cp_move! so passing closures capturing non-Clone values doesn't call .clone().
 [[emit.rules.lambda_expr]]
 when = "exists(is_move)"
 scope = "push"
 define_list = "params"
-template = "(move |{{ params | join(\", \") }}| {{ body }})"
+template = "cp_move!(move |{{ params | join(\", \") }}| {{ body }})"
 
 [[emit.rules.lambda_expr]]
 scope = "push"
 define_list = "params"
-template = "(|{{ params | join(\", \") }}| cp_arg!({{ body }}))"
+template = "cp_move!(|{{ params | join(\", \") }}| cp_arg!({{ body }}))"
 
 [[emit.rules.lambda_param]]
 when = "exists(ty)"
@@ -2361,17 +2769,6 @@ template = "py_slice(&({{ target }}), None, None, Some({{ step }}))"
 [[emit.rules.Slice]]
 template = "py_slice(&({{ target }}), None, None, None)"
 
-[[emit.rules.list_comp_tuple]]
-when = "exists(cond)"
-scope = "push"
-define = "first"
-template = "{ let mut __res = Vec::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __res.push(cp_arg!({{ body }})); } } __res }"
-
-[[emit.rules.list_comp_tuple]]
-scope = "push"
-define = "first"
-template = "{ let mut __res = Vec::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { __res.push(cp_arg!({{ body }})); } __res }"
-
 [[emit.rules.list_comp]]
 when = "exists(cond)"
 scope = "push"
@@ -2383,16 +2780,16 @@ scope = "push"
 define = "var"
 template = "{ let mut __res = Vec::new(); for mut {{ var | raw }} in py_iter(&({{ iter }})) { __res.push(cp_arg!({{ body }})); } __res }"
 
-[[emit.rules.dict_comp_tuple]]
+[[emit.rules.list_comp_tuple]]
 when = "exists(cond)"
 scope = "push"
-define = "first"
-template = "{ let mut __d = HashMap::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } } __d }"
+define_list = "vars"
+template = "{ let mut __res = Vec::new(); for ({{ vars | join(\", \") }}) in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __res.push(cp_arg!({{ body }})); } } __res }"
 
-[[emit.rules.dict_comp_tuple]]
+[[emit.rules.list_comp_tuple]]
 scope = "push"
-define = "first"
-template = "{ let mut __d = HashMap::new(); for (mut {{ first | raw }}, {{ rest | map(\"mut $item\") | join(\", \") }}) in py_iter(&({{ iter }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } __d }"
+define_list = "vars"
+template = "{ let mut __res = Vec::new(); for ({{ vars | join(\", \") }}) in py_iter(&({{ iter }})) { __res.push(cp_arg!({{ body }})); } __res }"
 
 [[emit.rules.dict_comp]]
 when = "exists(cond)"
@@ -2404,6 +2801,17 @@ template = "{ let mut __d = HashMap::new(); for mut {{ var | raw }} in py_iter(&
 scope = "push"
 define = "var"
 template = "{ let mut __d = HashMap::new(); for mut {{ var | raw }} in py_iter(&({{ iter }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } __d }"
+
+[[emit.rules.dict_comp_tuple]]
+when = "exists(cond)"
+scope = "push"
+define_list = "vars"
+template = "{ let mut __d = HashMap::new(); for ({{ vars | join(\", \") }}) in py_iter(&({{ iter }})) { if py_truthy(&({{ cond }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } } __d }"
+
+[[emit.rules.dict_comp_tuple]]
+scope = "push"
+define_list = "vars"
+template = "{ let mut __d = HashMap::new(); for ({{ vars | join(\", \") }}) in py_iter(&({{ iter }})) { __d.insert(cp_arg!({{ key }}), cp_arg!({{ val }})); } __d }"
 
 [[emit.rules.list_lit]]
 template = "vec![{{ items | map(\"cp_arg!($item)\") | join(\", \") }}]"
@@ -2447,7 +2855,13 @@ template = "\"{{ val | raw | escape_str }}\""
 [[emit.rules.str_lit]]
 template = "\"{{ val | raw | escape_str }}\".to_string()"
 
+[[emit.rules.typed_float_lit]]
+template = "{{ val | raw }}"
+
 [[emit.rules.float_lit]]
+template = "{{ val | raw }}"
+
+[[emit.rules.typed_int_lit]]
 template = "{{ val | raw }}"
 
 [[emit.rules.int_lit]]

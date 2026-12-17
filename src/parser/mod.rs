@@ -185,7 +185,14 @@ impl<'a> Parser<'a> {
                 };
                 Ok((out_val, end_pos))
             }
-            Err(err_pos) => Err(err_pos),
+            Err(err_pos) => {
+                if let Some(lbl) = def.label() {
+                    if err_pos >= self.furthest_pos {
+                        self.record_failure(err_pos, lbl.to_string());
+                    }
+                }
+                Err(err_pos)
+            }
         };
 
         self.memo.insert(key, res.clone());

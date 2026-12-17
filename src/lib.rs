@@ -1,5 +1,6 @@
 pub mod corrector;
 pub mod diagnostic;
+pub mod docs_site;
 pub mod emitter;
 pub mod lexer;
 pub mod lsp;

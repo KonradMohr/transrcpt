@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::diagnostic::{Diagnostic, TranspileError};
+use crate::emitter::eval::{eval_guard, EvalCtx};
 use crate::emitter::Emitter;
 use crate::parser::ast::AstValue;
 
@@ -18,23 +19,141 @@ impl<'a> Emitter<'a> {
     ) -> Result<String, TranspileError> {
         let mut out = String::new();
         let mut pos = 0usize;
-        while let Some(rel_start) = template[pos..].find("{{") {
-            let start = pos + rel_start;
-            out.push_str(&template[pos..start]);
-            let after_open = start + 2;
-            let rel_end = template[after_open..].find("}}").ok_or_else(|| {
+        while pos < template.len() {
+            let next_expr = template[pos..].find("{{");
+            let next_tag = template[pos..].find("{%");
+            match (next_expr, next_tag) {
+                (None, None) => {
+                    out.push_str(&template[pos..]);
+                    break;
+                }
+                (Some(e), None) => {
+                    out.push_str(&template[pos..pos + e]);
+                    pos = self.render_next_expr_at(template, pos + e, fields, &mut out)?;
+                }
+                (None, Some(t)) => {
+                    out.push_str(&template[pos..pos + t]);
+                    pos = self.render_next_tag(template, pos + t, fields, &mut out)?;
+                }
+                (Some(e), Some(t)) if e < t => {
+                    out.push_str(&template[pos..pos + e]);
+                    pos = self.render_next_expr_at(template, pos + e, fields, &mut out)?;
+                }
+                (Some(_), Some(t)) => {
+                    out.push_str(&template[pos..pos + t]);
+                    pos = self.render_next_tag(template, pos + t, fields, &mut out)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn render_next_expr_at(
+        &mut self,
+        template: &str,
+        start: usize,
+        fields: &BTreeMap<String, AstValue>,
+        out: &mut String,
+    ) -> Result<usize, TranspileError> {
+        let after_open = start + 2;
+        let rel_end = template[after_open..].find("}}").ok_or_else(|| {
+            TranspileError::Emit(Diagnostic::new(format!(
+                "Unclosed '{{{{' in template: {template}"
+            )))
+        })?;
+        let end = after_open + rel_end;
+        let expr = template[after_open..end].trim();
+        let rendered = self.eval_template_expr(expr, fields)?;
+        out.push_str(&rendered);
+        Ok(end + 2)
+    }
+
+    fn render_next_tag(
+        &mut self,
+        template: &str,
+        start: usize,
+        fields: &BTreeMap<String, AstValue>,
+        out: &mut String,
+    ) -> Result<usize, TranspileError> {
+        let after_open = start + 2;
+        let rel_end = template[after_open..].find("%}").ok_or_else(|| {
+            TranspileError::Emit(Diagnostic::new(format!(
+                "Unclosed '{{%' in template: {template}"
+            )))
+        })?;
+        let tag_end = after_open + rel_end;
+        let tag = template[after_open..tag_end].trim();
+        let first_cond = tag.strip_prefix("if ").ok_or_else(|| {
+            TranspileError::Emit(Diagnostic::new(format!(
+                "Unexpected template tag '{{% {tag} %}}' (expected '{{% if ... %}}')"
+            )))
+        })?;
+
+        let mut branches: Vec<(Option<String>, &str)> = Vec::new();
+        let mut cur_cond: Option<String> = Some(first_cond.trim().to_string());
+        let mut branch_start = tag_end + 2;
+        let mut scan = branch_start;
+        let mut depth = 0usize;
+        let mut endif_end = None;
+
+        while let Some(rel) = template[scan..].find("{%") {
+            let t_start = scan + rel;
+            let t_after = t_start + 2;
+            let t_rel_end = template[t_after..].find("%}").ok_or_else(|| {
                 TranspileError::Emit(Diagnostic::new(format!(
-                    "Unclosed '{{{{' in template: {template}"
+                    "Unclosed '{{%' in template: {template}"
                 )))
             })?;
-            let end = after_open + rel_end;
-            let expr = template[after_open..end].trim();
-            let rendered = self.eval_template_expr(expr, fields)?;
-            out.push_str(&rendered);
-            pos = end + 2;
+            let t_end = t_after + t_rel_end;
+            let inner = template[t_after..t_end].trim();
+            if inner.starts_with("if ") {
+                depth += 1;
+            } else if inner == "endif" {
+                if depth == 0 {
+                    branches.push((cur_cond.take(), &template[branch_start..t_start]));
+                    endif_end = Some(t_end + 2);
+                    break;
+                }
+                depth -= 1;
+            } else if depth == 0 && inner.starts_with("elif ") {
+                branches.push((cur_cond.take(), &template[branch_start..t_start]));
+                cur_cond = Some(inner.strip_prefix("elif ").unwrap().trim().to_string());
+                branch_start = t_end + 2;
+            } else if depth == 0 && inner == "else" {
+                branches.push((cur_cond.take(), &template[branch_start..t_start]));
+                cur_cond = None;
+                branch_start = t_end + 2;
+            }
+            scan = t_end + 2;
         }
-        out.push_str(&template[pos..]);
-        Ok(out)
+
+        let next_pos = endif_end.ok_or_else(|| {
+            TranspileError::Emit(Diagnostic::new(format!(
+                "Missing '{{% endif %}}' in template: {template}"
+            )))
+        })?;
+
+        for (cond_opt, body) in branches {
+            let matched = match cond_opt {
+                None => true,
+                Some(guard) => {
+                    let ctx = EvalCtx {
+                        fields,
+                        emit_spec: self.spec,
+                        scopes: &self.scopes,
+                        contexts: &self.contexts,
+                    };
+                    eval_guard(&guard, &ctx)?
+                }
+            };
+            if matched {
+                let rendered = self.render_template(body, fields)?;
+                out.push_str(&rendered);
+                break;
+            }
+        }
+
+        Ok(next_pos)
     }
 
     fn eval_template_expr(
@@ -208,6 +327,45 @@ impl<'a> Emitter<'a> {
                 let fallback = unquote_arg(&arg);
                 let s = self.val_to_string(cur)?;
                 cur = TemplateVal::Str(if s.is_empty() { fallback } else { s });
+            } else if let Some(arg) = parse_filter_call(f, "wrap") {
+                let wrap_args = split_call_args(&arg);
+                if wrap_args.len() < 2 || wrap_args.len() > 3 {
+                    return Err(TranspileError::Spec(format!(
+                        "wrap(...) expects 2 or 3 arguments, got '{arg}'"
+                    )));
+                }
+                let prefix = unquote_arg(&wrap_args[0]);
+                let suffix = unquote_arg(&wrap_args[1]);
+                let empty_val = wrap_args
+                    .get(2)
+                    .map(|a| unquote_arg(a))
+                    .unwrap_or_default();
+                let s = self.val_to_string(cur)?;
+                cur = TemplateVal::Str(if s.is_empty() {
+                    empty_val
+                } else {
+                    format!("{prefix}{s}{suffix}")
+                });
+            } else if let Some(arg) = parse_filter_call(f, "replace") {
+                let rep_args = split_call_args(&arg);
+                if rep_args.len() != 2 {
+                    return Err(TranspileError::Spec(format!(
+                        "replace(...) expects 2 arguments, got '{arg}'"
+                    )));
+                }
+                let from = unquote_arg(&rep_args[0]);
+                let raw_to_arg = rep_args[1].trim();
+                let to = if (raw_to_arg.starts_with('"') && raw_to_arg.ends_with('"'))
+                    || (raw_to_arg.starts_with('\'') && raw_to_arg.ends_with('\''))
+                {
+                    unquote_arg(raw_to_arg)
+                } else if let Some(val_ast) = resolve_field_path(fields, raw_to_arg) {
+                    self.emit_value(val_ast)?
+                } else {
+                    raw_to_arg.to_string()
+                };
+                let s = self.val_to_string(cur)?;
+                cur = TemplateVal::Str(s.replace(&from, &to));
             } else if let Some(arg) = parse_filter_call(f, "emit_op") {
                 let arg_names: Vec<&str> = arg.split(',').map(|s| s.trim()).collect();
                 let op_str = target_ast.raw_text().unwrap_or("");
@@ -581,4 +739,39 @@ fn resolve_field_path<'a>(
         }
     }
     Some(cur)
+}
+
+fn split_call_args(input: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = in_quote {
+            cur.push(ch);
+            if ch == '\\' && i + 1 < chars.len() {
+                i += 1;
+                cur.push(chars[i]);
+            } else if ch == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+            cur.push(ch);
+        } else if ch == ',' {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+        i += 1;
+    }
+    if !cur.trim().is_empty() || !parts.is_empty() {
+        parts.push(cur);
+    }
+    parts
 }

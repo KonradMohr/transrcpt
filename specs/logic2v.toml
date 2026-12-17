@@ -1,0 +1,750 @@
+# logic2v — Logic-first hardware description language compiling to SystemVerilog (.sv)
+# Designed around truth tables, FSM state transitions, gates/wires, registers, and
+# word-based boolean logic while supporting full synthesizable RTL + simulation.
+
+[meta]
+name = "logic2v"
+version = "0.1.0"
+source_ext = ".lv"
+target_ext = ".sv"
+description = "Logic-first HDL (truth tables, FSMs, gates, word boolean ops) compiling to SystemVerilog"
+
+[lexer]
+block_style = "indent"
+significant_newlines = true
+indent_suppress_delimiters = [["(", ")"], ["[", "]"]]
+line_comments = ["#"]
+block_comments = [{ open = "/*", close = "*/", nested = true }]
+ident_pattern = "[A-Za-z_][A-Za-z0-9_]*"
+
+strings = [
+  { kind = "STRING", open = "\"", close = "\"", escape = "\\", multiline = false },
+]
+
+numbers = [
+  { kind = "VERILOG_NUM", pattern = "\\d+'[bBoOdDhH][0-9a-fA-F_xXzZ?]+" },
+  { kind = "HEX_INT", pattern = "0[xX][0-9a-fA-F_]+" },
+  { kind = "BIN_INT", pattern = "0[bB][01_]+" },
+  { kind = "INT", pattern = "[0-9][0-9_]*" },
+]
+
+keywords = [
+  "AND", "OR", "XOR", "NOT", "NAND", "NOR", "XNOR", "SHL", "SHR", "ASHR",
+  "HIGH", "LOW", "HIGH_Z", "DONT_CARE",
+  "bundle", "circuit", "fsm", "test", "raw",
+  "inout", "const", "wire", "reg", "memory", "fn", "return",
+  "on", "neg", "reset", "reset_low", "sync_reset",
+  "states", "when", "always", "output", "else",
+  "table", "default", "comb",
+  "connect", "as", "generate", "for", "if", "in",
+  "simulate", "clock", "every", "wait", "tick", "assert", "print", "done",
+  "dump", "load_hex",
+  "bit", "bits", "signed",
+]
+
+symbols = [
+  "->", "<-", "..", "=>",
+  "===", "!==", "==", "!=", "<=", ">=", ">>>", "<<", ">>",
+  "+", "-", "*", "/", "%",
+  "&", "|", "^", "~", "!", "<", ">", "?", ":", "=", ",", ".", ";",
+  "(", ")", "[", "]", "{", "}",
+]
+
+# ─── GRAMMAR ───────────────────────────────────────────────────────────────────
+
+[grammar]
+entry = "program"
+
+[grammar.expressions]
+rule_name = "expr"
+atoms = [
+  "verilog_num_lit", "hex_lit", "bin_lit",
+  "high_lit", "low_lit", "highz_lit", "dontcare_lit",
+  "gate_call", "str_lit", "int_lit", "paren_expr", "ident_lit",
+]
+
+prefix = [
+  { op = "NOT", prec = 85 },
+  { op = "~",   prec = 85 },
+  { op = "!",   prec = 85 },
+  { op = "-",   prec = 85 },
+  { op = "+",   prec = 85 },
+]
+
+infix = [
+  { op = "OR",   prec = 20, assoc = "left" },
+  { op = "NOR",  prec = 20, assoc = "left" },
+  { op = "|",    prec = 20, assoc = "left" },
+  { op = "XOR",  prec = 25, assoc = "left" },
+  { op = "XNOR", prec = 25, assoc = "left" },
+  { op = "^",    prec = 25, assoc = "left" },
+  { op = "AND",  prec = 30, assoc = "left" },
+  { op = "NAND", prec = 30, assoc = "left" },
+  { op = "&",    prec = 30, assoc = "left" },
+  { op = "===",  prec = 40, assoc = "left" },
+  { op = "!==",  prec = 40, assoc = "left" },
+  { op = "==",   prec = 40, assoc = "left" },
+  { op = "!=",   prec = 40, assoc = "left" },
+  { op = "<=",   prec = 45, assoc = "left" },
+  { op = ">=",   prec = 45, assoc = "left" },
+  { op = "<",    prec = 45, assoc = "left" },
+  { op = ">",    prec = 45, assoc = "left" },
+  { op = "SHL",  prec = 50, assoc = "left" },
+  { op = "SHR",  prec = 50, assoc = "left" },
+  { op = "ASHR", prec = 50, assoc = "left" },
+  { op = "<<",   prec = 50, assoc = "left" },
+  { op = ">>",   prec = 50, assoc = "left" },
+  { op = ">>>",  prec = 50, assoc = "left" },
+  { op = "+",    prec = 60, assoc = "left" },
+  { op = "-",    prec = 60, assoc = "left" },
+  { op = "*",    prec = 70, assoc = "left" },
+  { op = "/",    prec = 70, assoc = "left" },
+  { op = "%",    prec = 70, assoc = "left" },
+]
+
+postfix = [
+  { kind = "attr",  prec = 95, op = ".", node = "Attr" },
+  { kind = "call",  prec = 95, open = "(", close = ")", sep = ",", node = "Call" },
+  { kind = "slice", prec = 95, open = "[", close = "]", sep = ":", node = "Slice" },
+  { kind = "index", prec = 95, open = "[", close = "]", node = "Index" },
+]
+
+ternary = { style = "c", op1 = "?", op2 = ":", prec = 15, node = "Ternary" }
+
+[grammar.rules]
+program = "decls:top_decl* EOF"
+top_decl = { transparent = true, pattern = "bundle_decl | fsm_decl | circuit_decl | test_decl | top_const | raw_stmt" }
+
+# Atoms
+verilog_num_lit = "val:VERILOG_NUM"
+hex_lit         = "val:HEX_INT"
+bin_lit         = "val:BIN_INT"
+int_lit         = "val:INT"
+str_lit         = "val:STRING"
+ident_lit       = { transparent = true, pattern = "val:IDENT" }
+high_lit        = "'HIGH'"
+low_lit         = "'LOW'"
+highz_lit       = "'HIGH_Z'"
+dontcare_lit    = "'DONT_CARE'"
+gate_call       = "op:('NAND' | 'NOR' | 'XNOR') '(' args:sep1(expr, ',') ')'"
+paren_expr      = { transparent = true, pattern = "'(' inner:expr ')'" }
+
+# Signal widths & custom bundle types
+logic_type   = { transparent = true, pattern = "bits_type | signed_type | bit_type | named_type" }
+bit_type     = "'bit'"
+bits_type    = "'bits' '(' width:expr ')'"
+signed_type  = "'signed' '(' width:expr ')'"
+named_type   = "name:IDENT"
+
+# Shared parameter & port lists
+param_decl_list = { transparent = true, pattern = "'[' items:sep1(param_item, ',') ']'" }
+param_item      = "name:IDENT '=' default_val:expr"
+
+in_port_decl   = { transparent = true, pattern = "inout_port | in_typed_port | in_simple_port" }
+out_port_decl  = { transparent = true, pattern = "inout_port | out_typed_port | out_simple_port" }
+inout_port     = "'inout' name:IDENT ty:(':' logic_type)?"
+typed_port     = "name:IDENT ':' ty:logic_type"
+in_typed_port  = "name:IDENT ':' ty:logic_type"
+in_simple_port = "name:IDENT"
+out_typed_port = "name:IDENT ':' ty:logic_type"
+out_simple_port = "name:IDENT"
+
+# Bundles (packed structs)
+bundle_decl  = { label = "bundle definition", pattern = "'bundle' name:IDENT ':' NEWLINE INDENT fields:bundle_field+ DEDENT" }
+bundle_field = { transparent = true, pattern = "bundle_typed_field | bundle_bit_field" }
+bundle_typed_field = "name:IDENT ':' ty:logic_type NEWLINE"
+bundle_bit_field   = "name:IDENT NEWLINE"
+
+# Top-level const & verbatim raw escape hatch
+top_const = "'const' name:IDENT '=' val:expr NEWLINE"
+raw_stmt  = "'raw' code:STRING NEWLINE"
+
+# Circuits (hardware modules)
+circuit_decl = { label = "circuit definition", pattern = "'circuit' name:IDENT params:param_decl_list? '(' inputs:sep_trailing(in_port_decl, ',')? ')' outs:('->' '(' outputs:sep_trailing(out_port_decl, ',') ')')? ':' NEWLINE INDENT body:circuit_item+ DEDENT" }
+circuit_item = { transparent = true, pattern = "const_stmt | wire_stmt | mem_stmt | reg_stmt | table_stmt | on_clk_stmt | comb_stmt | fn_decl | connect_stmt | gen_for_stmt | gen_if_stmt | raw_stmt | assign_stmt" }
+
+const_stmt      = "'const' name:IDENT '=' val:expr NEWLINE"
+wire_stmt       = { transparent = true, pattern = "wire_init_stmt | wire_typed_stmt | wire_bit_stmt" }
+wire_init_stmt  = "'wire' name:IDENT ty:(':' logic_type)? '=' init:expr NEWLINE"
+wire_typed_stmt = "'wire' names:sep1(IDENT, ',') ':' ty:logic_type NEWLINE"
+wire_bit_stmt   = "'wire' names:sep1(IDENT, ',') NEWLINE"
+mem_stmt        = "'memory' name:IDENT ':' ty:logic_type '[' depth:expr ']' NEWLINE"
+
+# Declarative flip-flops (all reset modes + edge polarity)
+reg_stmt = { transparent = true, pattern = "reg_reset_high | reg_reset_low | reg_sync_reset | reg_no_reset" }
+reg_reset_high = "'reg' name:IDENT ty:(':' logic_type)? 'on' neg:'neg'? clk:IDENT ',' 'reset' rst:IDENT '=' reset_val:expr '<-' next_val:expr NEWLINE"
+reg_reset_low  = "'reg' name:IDENT ty:(':' logic_type)? 'on' neg:'neg'? clk:IDENT ',' 'reset_low' rst:IDENT '=' reset_val:expr '<-' next_val:expr NEWLINE"
+reg_sync_reset = "'reg' name:IDENT ty:(':' logic_type)? 'on' neg:'neg'? clk:IDENT ',' 'sync_reset' rst:IDENT '=' reset_val:expr '<-' next_val:expr NEWLINE"
+reg_no_reset   = "'reg' name:IDENT ty:(':' logic_type)? 'on' neg:'neg'? clk:IDENT '<-' next_val:expr NEWLINE"
+
+# Truth tables (multi-bit & single-selector expression tables)
+table_stmt = { transparent = true, pattern = "table_multi | table_single" }
+table_multi = "'table' '(' ins:sep1(IDENT, ',') ')' '->' outs:table_multi_targets ':' NEWLINE INDENT rows:table_multi_row+ def:table_multi_def? DEDENT"
+table_multi_targets = { transparent = true, pattern = "table_multi_tuple | table_multi_one" }
+table_multi_tuple   = "'(' items:sep1(IDENT, ',') ')'"
+table_multi_one     = "item:IDENT"
+table_multi_row     = "pats:sep1(table_bit_cell, ',') '->' vals:sep1(table_bit_cell, ',') NEWLINE"
+table_multi_def     = "'default' '->' vals:sep1(table_bit_cell, ',') NEWLINE"
+table_bit_cell      = { transparent = true, pattern = "bit_wildcard | expr" }
+bit_wildcard        = "'_'"
+
+table_single = "'table' sel:expr '->' out_target:lvalue ':' NEWLINE INDENT rows:table_single_row+ def:table_single_def? DEDENT"
+table_single_row = "pat:expr '->' val:expr NEWLINE"
+table_single_def = "'default' '->' val:expr NEWLINE"
+
+# Finite State Machines (declarative states + transitions)
+fsm_decl = { label = "FSM definition", pattern = "'fsm' name:IDENT params:param_decl_list? '(' clk:in_simple_port ',' rst:in_simple_port extra:fsm_extra_ins? ')' outs:('->' '(' outputs:sep_trailing(out_port_decl, ',') ')')? ':' NEWLINE INDENT wires:wire_stmt* states_decl:fsm_states reset_decl:fsm_reset trans:fsm_trans+ out_blk:fsm_output_block? DEDENT" }
+fsm_extra_ins    = { transparent = true, pattern = "',' items:sep1(in_port_decl, ',')" }
+fsm_states       = "'states' ':' items:sep1(IDENT, ',') NEWLINE"
+fsm_reset        = { transparent = true, pattern = "fsm_reset_low | fsm_reset_high" }
+fsm_reset_high   = "'reset' '->' init:IDENT NEWLINE"
+fsm_reset_low    = "'reset_low' '->' init:IDENT NEWLINE"
+fsm_trans        = { transparent = true, pattern = "fsm_trans_when | fsm_trans_always" }
+fsm_trans_when   = "from_state:IDENT '->' to_state:IDENT 'when' cond:expr NEWLINE"
+fsm_trans_always = "from_state:IDENT '->' to_state:IDENT 'always' NEWLINE"
+fsm_output_block = "'output' ':' NEWLINE INDENT stmts:fsm_out_assign+ DEDENT"
+fsm_out_assign   = "target:lvalue '=' val:expr NEWLINE"
+
+# Clocked & combinational procedural blocks
+on_clk_stmt = { transparent = true, pattern = "on_clk_reset_high | on_clk_reset_low | on_clk_sync_reset | on_clk_plain" }
+on_clk_reset_high = "'on' neg:'neg'? clk:IDENT ',' 'reset' rst:IDENT ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+on_clk_reset_low  = "'on' neg:'neg'? clk:IDENT ',' 'reset_low' rst:IDENT ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+on_clk_sync_reset = "'on' neg:'neg'? clk:IDENT ',' 'sync_reset' rst:IDENT ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+on_clk_plain      = "'on' neg:'neg'? clk:IDENT ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+comb_stmt         = "'comb' ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+
+# Procedural statements inside on/comb/fn/simulate
+proc_stmt = { transparent = true, pattern = "when_stmt | for_stmt | return_stmt | wait_stmt | tick_n_stmt | tick_stmt | dump_stmt | load_hex_stmt | assert_stmt | print_stmt | done_stmt | raw_stmt | assign_stmt | expr_stmt" }
+when_stmt = "'when' cond:expr ':' NEWLINE INDENT then_body:proc_stmt+ DEDENT elifs:else_when_clause* else_body:else_clause?"
+else_when_clause = "'else' 'when' cond:expr ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+else_clause      = { transparent = true, pattern = "'else' ':' NEWLINE INDENT body:proc_stmt+ DEDENT" }
+for_stmt    = "'for' var:IDENT 'in' start:expr '..' stop:expr ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+return_stmt = "'return' val:expr NEWLINE"
+
+# Sub-circuit functions
+fn_decl = "'fn' name:IDENT '(' params:sep_trailing(typed_port, ',') ')' '->' ret:logic_type ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+
+# Connecting sub-circuits & generate blocks
+connect_stmt  = "'connect' mod_name:IDENT params:connect_params? inst:connect_inst? '(' in_conns:sep_trailing(port_conn, ',') ')' out_conns:connect_outs? NEWLINE"
+connect_params = { transparent = true, pattern = "'[' items:sep1(param_bind, ',') ']'" }
+param_bind     = "name:IDENT '=' val:expr"
+connect_inst   = { transparent = true, pattern = "'as' inst:IDENT" }
+connect_outs   = { transparent = true, pattern = "'->' '(' items:sep_trailing(port_conn, ',') ')'" }
+port_conn      = "port:IDENT ':' sig:expr"
+
+gen_for_stmt = "'generate' 'for' var:IDENT 'in' start:expr '..' stop:expr ':' NEWLINE INDENT body:circuit_item+ DEDENT"
+gen_if_stmt  = "'generate' 'if' cond:expr ':' NEWLINE INDENT then_body:circuit_item+ DEDENT else_body:gen_else_clause?"
+gen_else_clause = { transparent = true, pattern = "'else' ':' NEWLINE INDENT body:circuit_item+ DEDENT" }
+
+# Testbenches & simulation statements
+test_decl  = { label = "testbench definition", pattern = "'test' name:IDENT ':' NEWLINE INDENT items:test_item+ DEDENT" }
+test_item  = { transparent = true, pattern = "const_stmt | wire_stmt | mem_stmt | connect_stmt | clock_stmt | simulate_stmt | raw_stmt" }
+clock_stmt = "'clock' clk:IDENT 'every' half_period:expr NEWLINE"
+simulate_stmt = "'simulate' ':' NEWLINE INDENT body:proc_stmt+ DEDENT"
+
+wait_stmt     = "'wait' ticks:expr NEWLINE"
+tick_n_stmt   = "'tick' count:expr clk:IDENT NEWLINE"
+tick_stmt     = "'tick' clk:IDENT NEWLINE"
+dump_stmt     = "'dump' path:STRING NEWLINE"
+load_hex_stmt = "'load_hex' '(' path:STRING ',' mem:IDENT ')' NEWLINE"
+assert_stmt   = "'assert' cond:expr NEWLINE"
+print_stmt    = "'print' '(' args:sep_trailing(expr, ',') ')' NEWLINE"
+done_stmt     = "'done' NEWLINE"
+
+# Assignments & targets
+lvalue       = { transparent = true, pattern = "lvalue_slice | lvalue_index | lvalue_field | lvalue_ident" }
+lvalue_slice = "name:IDENT '[' hi:expr ':' lo:expr ']'"
+lvalue_index = "name:IDENT '[' idx:expr ']'"
+lvalue_field = "name:IDENT '.' field:IDENT"
+lvalue_ident = "name:IDENT"
+
+assign_stmt = "target:lvalue '=' val:expr NEWLINE"
+expr_stmt   = "expr:expr NEWLINE"
+
+# ─── EMIT ──────────────────────────────────────────────────────────────────────
+
+[emit]
+scope_mode = "function"
+sections = ["prelude", "declarations", "main"]
+default_section = "main"
+file_template = """
+{{ sections.declarations }}
+
+{{ sections.main }}
+"""
+
+[emit.operators]
+"OR"   = "({{lhs}} | {{rhs}})"
+"|"    = "({{lhs}} | {{rhs}})"
+"NOR"  = "(~({{lhs}} | {{rhs}}))"
+"XOR"  = "({{lhs}} ^ {{rhs}})"
+"^"    = "({{lhs}} ^ {{rhs}})"
+"XNOR" = "({{lhs}} ~^ {{rhs}})"
+"AND"  = "({{lhs}} & {{rhs}})"
+"&"    = "({{lhs}} & {{rhs}})"
+"NAND" = "(~({{lhs}} & {{rhs}}))"
+"==="  = "({{lhs}} === {{rhs}})"
+"!=="  = "({{lhs}} !== {{rhs}})"
+"=="   = "({{lhs}} == {{rhs}})"
+"!="   = "({{lhs}} != {{rhs}})"
+"<="   = "({{lhs}} <= {{rhs}})"
+">="   = "({{lhs}} >= {{rhs}})"
+"<"    = "({{lhs}} < {{rhs}})"
+">"    = "({{lhs}} > {{rhs}})"
+"SHL"  = "({{lhs}} << {{rhs}})"
+"<<"   = "({{lhs}} << {{rhs}})"
+"SHR"  = "({{lhs}} >> {{rhs}})"
+">>"   = "({{lhs}} >> {{rhs}})"
+"ASHR" = "({{lhs}} >>> {{rhs}})"
+">>>"  = "({{lhs}} >>> {{rhs}})"
+"+"    = "({{lhs}} + {{rhs}})"
+"-"    = "({{lhs}} - {{rhs}})"
+"*"    = "({{lhs}} * {{rhs}})"
+"/"    = "({{lhs}} / {{rhs}})"
+"%"    = "({{lhs}} % {{rhs}})"
+
+[emit.builtins]
+MUX      = "(({{0}}) ? ({{2}}) : ({{1}}))"
+JOIN     = "{ {{args}} }"
+REPEAT   = "{ {{0}} { {{1}} } }"
+ALL      = "(&({{0}}))"
+ANY      = "(|({{0}}))"
+PARITY   = "(^({{0}}))"
+NAND     = "(~(({{0}}) & ({{1}})))"
+NOR      = "(~(({{0}}) | ({{1}})))"
+XNOR     = "(~(({{0}}) ^ ({{1}})))"
+SIGNED   = "($signed({{0}}))"
+UNSIGNED = "($unsigned({{0}}))"
+
+[emit.rules]
+program         = "{{ decls | join(\"\\n\\n\") }}"
+verilog_num_lit = "{{ val | raw }}"
+hex_lit         = "{{ val | raw | replace(\"0x\", \"'h\") | replace(\"0X\", \"'h\") }}"
+bin_lit         = "{{ val | raw | replace(\"0b\", \"'b\") | replace(\"0B\", \"'b\") }}"
+str_lit         = "\"{{ val | raw | escape_str }}\""
+high_lit        = "1'b1"
+low_lit         = "1'b0"
+highz_lit       = "'z"
+dontcare_lit    = "1'b?"
+gate_call       = "{{ op | builtin(args) }}"
+bit_wildcard    = "1'b?"
+
+int_lit = [
+  { when = "in_context(\"table_bit\") and val == \"0\"", template = "1'b0" },
+  { when = "in_context(\"table_bit\") and val == \"1\"", template = "1'b1" },
+  { template = "{{ val | raw }}" },
+]
+
+BinOp   = "{{ op | emit_op(lhs, rhs) }}"
+Ternary = "(({{ cond }}) ? ({{ then_expr }}) : ({{ else_expr }}))"
+Call    = [
+  { when = "has_builtin(callee)", template = "{{ callee | builtin(args) }}" },
+  { template = "{{ callee }}({{ args | join(\", \") }})" },
+]
+Index = "{{ target }}[{{ index }}]"
+Slice = "{{ target }}[{{ start }}:{{ stop }}]"
+Attr  = "{{ object }}.{{ attr | raw }}"
+
+UnaryOp = [
+  { when = "op == \"NOT\"", template = "(~({{ operand }}))" },
+  { when = "op == \"~\"",   template = "(~({{ operand }}))" },
+  { when = "op == \"!\"",   template = "(!({{ operand }}))" },
+  { when = "op == \"-\"",   template = "(-({{ operand }}))" },
+  { when = "op == \"+\"",   template = "(+({{ operand }}))" },
+  { template = "{{ op | emit_op(operand) }}" },
+]
+
+# Width & bundle types
+bit_type    = "logic"
+bits_type   = "logic [({{ width }})-1:0]"
+signed_type = "logic signed [({{ width }})-1:0]"
+named_type  = "{{ name | raw }}"
+
+param_item      = "parameter {{ name | raw }} = {{ default_val }}"
+inout_port      = "inout {{ ty | wrap(\"\", \" \", \"logic \") }}{{ name | raw }}"
+typed_port      = "{{ ty }} {{ name | raw }}"
+in_typed_port   = "input {{ ty }} {{ name | raw }}"
+in_simple_port  = "input logic {{ name | raw }}"
+out_typed_port  = "output {{ ty }} {{ name | raw }}"
+out_simple_port = "output logic {{ name | raw }}"
+
+# Bundles
+bundle_decl = { section = "declarations", template = """
+typedef struct packed {
+{{ fields | indent(4) }}
+} {{ name | raw }};""" }
+bundle_typed_field = "{{ ty }} {{ name | raw }};"
+bundle_bit_field   = "logic {{ name | raw }};"
+
+top_const = { section = "declarations", template = "localparam {{ name | raw }} = ({{ val }});" }
+raw_stmt  = "{{ code | raw }}"
+
+# Circuit modules
+circuit_decl = { scope = "function", define_list = "outputs", template = """
+module {{ name | raw }}{% if exists(params) %} #({{ params | join(", ") }}){% endif %} (
+    {{ inputs | join(", ") }}{% if exists(inputs) and exists(outputs) %},
+    {% endif %}{{ outputs | join(", ") }}
+);
+{{ body | indent(4) }}
+endmodule""" }
+
+const_stmt      = "localparam {{ name | raw }} = ({{ val }});"
+wire_init_stmt  = [
+  { when = "in_context(\"tb\")", template = "{{ ty | default(\"logic\") }} {{ name | raw }} = {{ init }};" },
+  { template = "{{ ty | default(\"logic\") }} {{ name | raw }};\nassign {{ name | raw }} = {{ init }};" },
+]
+wire_typed_stmt = "{{ ty }} {{ names | join(\", \") }};"
+wire_bit_stmt   = "logic {{ names | join(\", \") }};"
+mem_stmt        = "{{ ty }} {{ name | raw }} [0:({{ depth }})-1];"
+
+# Flip-flop `reg` rules (skip `logic` decl if already defined as an output port)
+reg_reset_high = [
+  { when = "not scope.is_defined(name)", define = "name", template = """
+{{ ty | default("logic") }} {{ name | raw }};
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }} or posedge {{ rst | raw }}) begin
+    if ({{ rst | raw }}) {{ name | raw }} <= {{ reset_val }};
+    else {{ name | raw }} <= {{ next_val }};
+end""" },
+  { template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }} or posedge {{ rst | raw }}) begin
+    if ({{ rst | raw }}) {{ name | raw }} <= {{ reset_val }};
+    else {{ name | raw }} <= {{ next_val }};
+end""" },
+]
+
+reg_reset_low = [
+  { when = "not scope.is_defined(name)", define = "name", template = """
+{{ ty | default("logic") }} {{ name | raw }};
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }} or negedge {{ rst | raw }}) begin
+    if (!{{ rst | raw }}) {{ name | raw }} <= {{ reset_val }};
+    else {{ name | raw }} <= {{ next_val }};
+end""" },
+  { template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }} or negedge {{ rst | raw }}) begin
+    if (!{{ rst | raw }}) {{ name | raw }} <= {{ reset_val }};
+    else {{ name | raw }} <= {{ next_val }};
+end""" },
+]
+
+reg_sync_reset = [
+  { when = "not scope.is_defined(name)", define = "name", template = """
+{{ ty | default("logic") }} {{ name | raw }};
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }}) begin
+    if ({{ rst | raw }}) {{ name | raw }} <= {{ reset_val }};
+    else {{ name | raw }} <= {{ next_val }};
+end""" },
+  { template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }}) begin
+    if ({{ rst | raw }}) {{ name | raw }} <= {{ reset_val }};
+    else {{ name | raw }} <= {{ next_val }};
+end""" },
+]
+
+reg_no_reset = [
+  { when = "not scope.is_defined(name)", define = "name", template = """
+{{ ty | default("logic") }} {{ name | raw }};
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }}) begin
+    {{ name | raw }} <= {{ next_val }};
+end""" },
+  { template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }}) begin
+    {{ name | raw }} <= {{ next_val }};
+end""" },
+]
+
+# Truth tables
+table_multi_tuple = "{ {{ items | join(\", \") }} }"
+table_multi_one   = "{{ item | raw }}"
+table_multi_row   = { context = "table_bit", template = "{ {{ pats | join(\", \") }} }: __tbl_out = { {{ vals | join(\", \") }} };" }
+table_multi_def   = { context = "table_bit", template = "default: __tbl_out = { {{ vals | join(\", \") }} };" }
+table_multi       = """
+always_comb begin
+    {{ outs }} = '0;
+    casez ({ {{ ins | join(", ") }} })
+{{ rows | indent(8) | replace("__tbl_out", outs) }}{% if exists(def) %}
+{{ def | indent(8) | replace("__tbl_out", outs) }}{% else %}
+        default: {{ outs }} = '0;{% endif %}
+    endcase
+end"""
+
+table_single_row = "{{ pat }}: __tbl_out = {{ val }};"
+table_single_def = "default: __tbl_out = {{ val }};"
+table_single     = """
+always_comb begin
+    {{ out_target }} = '0;
+    casez ({{ sel }})
+{{ rows | indent(8) | replace("__tbl_out", out_target) }}{% if exists(def) %}
+{{ def | indent(8) | replace("__tbl_out", out_target) }}{% else %}
+        default: {{ out_target }} = '0;{% endif %}
+    endcase
+end"""
+
+# Finite State Machines (latch-free 2-process SystemVerilog FSM)
+fsm_states       = "typedef enum logic [7:0] { {{ items | join(\", \") }} } state_t;"
+fsm_reset_high   = "{{ init | raw }}"
+fsm_reset_low    = "{{ init | raw }}"
+fsm_trans_when   = "else if ((state == {{ from_state | raw }}) && ({{ cond }})) next_state = {{ to_state | raw }};"
+fsm_trans_always = "else if (state == {{ from_state | raw }}) next_state = {{ to_state | raw }};"
+fsm_output_block = "{{ stmts }}"
+fsm_out_assign   = "assign {{ target }} = {{ val }};"
+
+fsm_decl = { scope = "function", define_list = "outputs", template = """
+module {{ name | raw }}{% if exists(params) %} #({{ params | join(", ") }}){% endif %} (
+    {{ clk }},
+    {{ rst }}{% if exists(extra) %},
+    {{ extra | join(", ") }}{% endif %}{% if exists(outputs) %},
+    {{ outputs | join(", ") }}{% endif %}
+);
+    {{ states_decl }}
+    state_t state, next_state;
+{{ wires | wrap("", "\n", "") | indent(4) }}
+
+    always_ff @(posedge {{ clk.name | raw }} or {% if kind(reset_decl) == "fsm_reset_low" %}negedge{% else %}posedge{% endif %} {{ rst.name | raw }}) begin
+        if ({% if kind(reset_decl) == "fsm_reset_low" %}!{% endif %}{{ rst.name | raw }}) state <= {{ reset_decl }};
+        else state <= next_state;
+    end
+
+    always_comb begin
+        next_state = state;
+        if (1'b0) begin end
+{{ trans | indent(8) }}
+    end
+
+{{ out_blk | indent(4) }}
+endmodule""" }
+
+# Clocked & combinational blocks
+on_clk_reset_high = { context = "sync", scope = "push", template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }} or posedge {{ rst | raw }}) begin
+{{ body | indent(4) }}
+end""" }
+
+on_clk_reset_low = { context = "sync", scope = "push", template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }} or negedge {{ rst | raw }}) begin
+{{ body | indent(4) }}
+end""" }
+
+on_clk_sync_reset = { context = "sync", scope = "push", template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }}) begin
+{{ body | indent(4) }}
+end""" }
+
+on_clk_plain = { context = "sync", scope = "push", template = """
+always_ff @({% if exists(neg) %}negedge{% else %}posedge{% endif %} {{ clk | raw }}) begin
+{{ body | indent(4) }}
+end""" }
+
+comb_stmt = { context = "comb", scope = "push", template = """
+always_comb begin
+{{ body | indent(4) }}
+end""" }
+
+# Conditionals & loops
+when_stmt = """
+if ({{ cond }}) begin
+{{ then_body | indent(4) }}
+end{{ elifs }}{% if exists(else_body) %} else begin
+{{ else_body | indent(4) }}
+end{% endif %}"""
+else_when_clause = """
+ else if ({{ cond }}) begin
+{{ body | indent(4) }}
+end"""
+for_stmt = { scope = "push", define = "var", template = """
+for (int {{ var | raw }} = {{ start }}; {{ var | raw }} < {{ stop }}; {{ var | raw }} = {{ var | raw }} + 1) begin
+{{ body | indent(4) }}
+end""" }
+return_stmt = "__fn_ret__ = {{ val }};"
+
+fn_decl = { context = "fn", scope = "function", template = """
+function automatic {{ ret }} {{ name | raw }}({{ params | join(", ") }});
+{{ body | indent(4) | replace("__fn_ret__", name) }}
+endfunction""" }
+
+# Wiring & generate
+param_bind   = ".{{ name | raw }}({{ val }})"
+port_conn    = ".{{ port | raw }}({{ sig }})"
+connect_stmt = "{{ mod_name | raw }}{% if exists(params) %} #({{ params | join(\", \") }}){% endif %} {{ inst | raw | default(\"u_inst\") }} ({{ in_conns | join(\", \") }}{% if exists(in_conns) and exists(out_conns) %}, {% endif %}{{ out_conns | join(\", \") }});"
+
+gen_for_stmt = """
+genvar {{ var | raw }};
+generate
+    for ({{ var | raw }} = {{ start }}; {{ var | raw }} < {{ stop }}; {{ var | raw }} = {{ var | raw }} + 1) begin : gen_{{ var | raw }}
+{{ body | indent(8) }}
+    end
+endgenerate"""
+
+gen_if_stmt = """
+generate
+    if ({{ cond }}) begin
+{{ then_body | indent(8) }}
+    end{% if exists(else_body) %} else begin
+{{ else_body | indent(8) }}
+    end{% endif %}
+endgenerate"""
+
+# Simulation & testbenches
+test_decl = { context = "tb", scope = "function", template = """
+module {{ name | raw }};
+{{ items | indent(4) }}
+endmodule""" }
+clock_stmt    = "always #{{ half_period }} {{ clk | raw }} = ~{{ clk | raw }};"
+simulate_stmt = { context = "sim", scope = "push", template = """
+initial begin
+{{ body | indent(4) }}
+end""" }
+
+wait_stmt     = "#{{ ticks }};"
+tick_stmt     = "@(posedge {{ clk | raw }}); #1;"
+tick_n_stmt   = "repeat ({{ count }}) @(posedge {{ clk | raw }}); #1;"
+dump_stmt     = "$dumpfile(\"{{ path | raw | escape_str }}\");\n$dumpvars(0);"
+load_hex_stmt = "$readmemh(\"{{ path | raw | escape_str }}\", {{ mem | raw }});"
+assert_stmt   = "if (!({{ cond }})) begin $display(\"ASSERTION FAILED\"); $fatal(1); end"
+print_stmt    = "$display({{ args | join(\", \") }});"
+done_stmt     = "$finish(0);"
+
+# Assignments
+lvalue_slice = "{{ name | raw }}[{{ hi }}:{{ lo }}]"
+lvalue_index = "{{ name | raw }}[{{ idx }}]"
+lvalue_field = "{{ name | raw }}.{{ field | raw }}"
+lvalue_ident = "{{ name | raw }}"
+
+assign_stmt = [
+  { when = "in_context(\"sync\")", template = "{{ target }} <= {{ val }};" },
+  { when = "in_context(\"comb\") or in_context(\"sim\") or in_context(\"fn\")", template = "{{ target }} = {{ val }};" },
+  { template = "assign {{ target }} = {{ val }};" },
+]
+expr_stmt = "{{ expr }};"
+
+# ─── TOOLCHAIN (Icarus Verilog -g2012 + vvp) ─────────────────────────────────
+
+[toolchain]
+compile = ["iverilog", "-g2012", "-o", "{bin}", "{out}"]
+run     = ["vvp", "{bin}"]
+
+# ─── EMBEDDED TESTS (`transcrpt test logic2v`) ───────────────────────────────
+
+[[tests]]
+name = "half_adder_truth_table"
+input = """
+circuit HalfAdder(a, b) -> (sum, carry):
+    table (a, b) -> (sum, carry):
+        0, 0 -> 0, 0
+        0, 1 -> 1, 0
+        1, 0 -> 1, 0
+        1, 1 -> 0, 1
+
+test HalfAdderTB:
+    wire a, b, s, c
+    connect HalfAdder(a: a, b: b) -> (sum: s, carry: c)
+    simulate:
+        a = 0
+        b = 0
+        wait 1
+        assert s == 0 AND c == 0
+        a = 1
+        b = 1
+        wait 1
+        assert s == 0 AND c == 1
+        a = 1
+        b = 0
+        wait 1
+        assert s == 1 AND c == 0
+        print("HALF_ADDER_OK")
+        done
+"""
+expect_emit = "casez ({ a, b })"
+expect_stdout = "HALF_ADDER_OK"
+
+[[tests]]
+name = "alu_and_counter"
+input = """
+circuit ALU(a: bits(8), b: bits(8), op: bits(2)) -> (out: bits(8), zero):
+    table op -> out:
+        0 -> a + b
+        1 -> a - b
+        2 -> a AND b
+        3 -> a XOR b
+    zero = out == 0
+
+circuit Counter[W = 8](clk, rst, en) -> (count: bits(W)):
+    reg count on clk, reset rst = 0 <- MUX(en, count, count + 1)
+
+test TB:
+    wire a: bits(8)
+    wire b: bits(8)
+    wire op: bits(2)
+    wire out: bits(8)
+    wire zero
+    wire clk = 0
+    wire rst = 1
+    wire en = 0
+    wire cnt: bits(8)
+
+    connect ALU as u_alu(a: a, b: b, op: op) -> (out: out, zero: zero)
+    connect Counter[W = 8] as u_cnt(clk: clk, rst: rst, en: en) -> (count: cnt)
+    clock clk every 5
+
+    simulate:
+        a = 6
+        b = 3
+        op = 0
+        wait 1
+        assert out == 9 AND zero == 0
+        op = 2
+        wait 1
+        assert out == 2
+        tick clk
+        rst = 0
+        en = 1
+        tick 3 clk
+        assert cnt == 3
+        print("ALU_CNT_OK %0d", cnt)
+        done
+"""
+expect_emit = "always_ff @(posedge clk or posedge rst)"
+expect_stdout = "ALU_CNT_OK 3"
+
+[[tests]]
+name = "traffic_fsm"
+input = """
+fsm Traffic(clk, rst, go, car) -> (red, yellow, green):
+    states: RED, GREEN, YELLOW
+    reset -> RED
+
+    RED    -> GREEN  when go
+    GREEN  -> YELLOW when car
+    YELLOW -> RED    always
+
+    output:
+        red    = state == RED
+        yellow = state == YELLOW
+        green  = state == GREEN
+
+test TrafficTB:
+    wire clk = 0
+    wire rst = 1
+    wire go = 0
+    wire car = 0
+    wire r, y, g
+
+    connect Traffic(clk: clk, rst: rst, go: go, car: car) -> (red: r, yellow: y, green: g)
+    clock clk every 5
+
+    simulate:
+        tick clk
+        assert r == 1 AND g == 0
+        rst = 0
+        go = 1
+        tick clk
+        assert g == 1
+        car = 1
+        tick clk
+        assert y == 1
+        tick clk
+        assert r == 1
+        print("FSM_OK")
+        done
+"""
+expect_emit = "typedef enum logic [7:0] { RED, GREEN, YELLOW } state_t;"
+expect_stdout = "FSM_OK"

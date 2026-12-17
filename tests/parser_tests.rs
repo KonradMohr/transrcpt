@@ -1,8 +1,8 @@
 use std::path::Path;
-use transrcpt::diagnostic::format_diagnostic;
-use transrcpt::parse_source;
-use transrcpt::parser::ast::AstValue;
-use transrcpt::spec::LangSpec;
+use transcrpt::diagnostic::format_diagnostic;
+use transcrpt::parse_source;
+use transcrpt::parser::ast::AstValue;
+use transcrpt::spec::LangSpec;
 
 #[test]
 fn parse_pratt_precedence_and_right_assoc_power() {

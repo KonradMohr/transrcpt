@@ -271,7 +271,7 @@ pub fn remove_spec(name: &str) -> Result<PathBuf, TranspileError> {
 
     if let Ok(other_path) = resolve_spec_path(stem) {
         return Err(TranspileError::Spec(format!(
-            "Spec '{stem}' is at '{}' (not in your user specs folder '{}' and cannot be removed here). Use `transrcpt spec clone {stem} <new_name>` to customize it.",
+            "Spec '{stem}' is at '{}' (not in your user specs folder '{}' and cannot be removed here). Use `transcrpt spec clone {stem} <new_name>` to customize it.",
             other_path.display(),
             user_dir.display()
         )));

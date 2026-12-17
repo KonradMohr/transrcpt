@@ -1,6 +1,7 @@
 pub mod manager;
+pub mod sugar;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,20 @@ pub struct LangSpec {
     pub emit: EmitSpec,
     #[serde(default)]
     pub toolchain: ToolchainSpec,
+    #[serde(default)]
+    pub tests: Vec<SpecTest>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SpecTest {
+    pub name: String,
+    pub input: String,
+    #[serde(default)]
+    pub expect_emit: Option<String>,
+    #[serde(default)]
+    pub expect_stdout: Option<String>,
+    #[serde(default)]
+    pub expect_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -160,6 +175,8 @@ pub enum RuleDef {
         node: Option<String>,
         #[serde(default)]
         transparent: bool,
+        #[serde(default)]
+        label: Option<String>,
     },
 }
 
@@ -182,6 +199,13 @@ impl RuleDef {
         match self {
             RuleDef::Inline(_) => false,
             RuleDef::Detailed { transparent, .. } => *transparent,
+        }
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            RuleDef::Inline(_) => None,
+            RuleDef::Detailed { label, .. } => label.as_deref(),
         }
     }
 }
@@ -329,6 +353,8 @@ pub struct EmitSpec {
     pub prelude: Option<String>,
     #[serde(default)]
     pub prelude_file: Option<String>,
+    #[serde(default)]
+    pub prelude_files: Vec<String>,
     #[serde(default = "default_file_template")]
     pub file_template: String,
     #[serde(default)]
@@ -339,8 +365,44 @@ pub struct EmitSpec {
     pub builtins: BTreeMap<String, String>,
     #[serde(default)]
     pub methods: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_emit_rules")]
     pub rules: BTreeMap<String, Vec<EmitRule>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EmitRuleEntry {
+    Shorthand(String),
+    Single(EmitRule),
+    Multi(Vec<EmitRule>),
+}
+
+fn deserialize_emit_rules<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<EmitRule>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, EmitRuleEntry>::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (k, entry) in raw {
+        let list = match entry {
+            EmitRuleEntry::Shorthand(tpl) => vec![EmitRule {
+                when: None,
+                section: None,
+                scope: None,
+                define: None,
+                define_type: None,
+                define_list: None,
+                context: None,
+                template: tpl,
+            }],
+            EmitRuleEntry::Single(r) => vec![r],
+            EmitRuleEntry::Multi(v) => v,
+        };
+        out.insert(k, list);
+    }
+    Ok(out)
 }
 
 fn default_sections() -> Vec<String> {
@@ -363,6 +425,7 @@ impl Default for EmitSpec {
             default_section: default_main_section(),
             prelude: None,
             prelude_file: None,
+            prelude_files: Vec::new(),
             file_template: default_file_template(),
             types: BTreeMap::new(),
             operators: BTreeMap::new(),
@@ -383,6 +446,8 @@ pub struct EmitRule {
     pub scope: Option<String>, // "push" | "function"
     #[serde(default)]
     pub define: Option<String>,
+    #[serde(default)]
+    pub define_type: Option<String>,
     #[serde(default)]
     pub define_list: Option<String>,
     #[serde(default)]
@@ -487,18 +552,51 @@ impl LangSpec {
         spec_dir: &Path,
         visited: &mut HashSet<std::path::PathBuf>,
     ) -> Result<Self, TranspileError> {
-        let raw_val: toml::Value = toml::from_str(content).map_err(|e| {
+        let mut raw_val: toml::Value = toml::from_str(content).map_err(|e| {
             TranspileError::Spec(format!("Invalid TOML in '{label}': {e}"))
         })?;
 
+        // Process optional `include = ["part1.toml", ...]` (base parts merged under this file)
+        if let Some(includes) = raw_val
+            .get("include")
+            .and_then(|v| v.as_array())
+            .cloned()
+        {
+            let mut base = toml::Value::Table(toml::map::Map::new());
+            for inc_val in includes {
+                if let Some(inc_rel) = inc_val.as_str() {
+                    let inc_path = spec_dir.join(inc_rel);
+                    let inc_text = std::fs::read_to_string(&inc_path).map_err(|e| {
+                        TranspileError::Io(format!(
+                            "Failed to read include '{}': {e}",
+                            inc_path.display()
+                        ))
+                    })?;
+                    let inc_toml: toml::Value = toml::from_str(&inc_text).map_err(|e| {
+                        TranspileError::Spec(format!(
+                            "Invalid TOML in '{}': {e}",
+                            inc_path.display()
+                        ))
+                    })?;
+                    base = merge_toml_values(base, inc_toml);
+                }
+            }
+            if let Some(tbl) = raw_val.as_table_mut() {
+                tbl.remove("include");
+            }
+            raw_val = merge_toml_values(base, raw_val);
+        }
+
         // If `extends` is present, merge parent raw TOML value with child raw TOML value
-        let merged_val = if let Some(ext_rel) = raw_val.get("extends").and_then(|v| v.as_str()) {
+        let mut parent_dir: Option<PathBuf> = None;
+        let mut merged_val = if let Some(ext_rel) = raw_val.get("extends").and_then(|v| v.as_str()) {
             let local_candidate = spec_dir.join(ext_rel);
             let parent_path = if local_candidate.is_file() {
                 local_candidate
             } else {
                 resolve_spec_path(ext_rel)?
             };
+            parent_dir = parent_path.parent().map(|p| p.to_path_buf());
             let parent_spec = Self::from_file_inner(&parent_path, visited)?;
             // Re-read parent raw TOML to perform deep table merge cleanly
             let parent_content = std::fs::read_to_string(&parent_path).map_err(|e| {
@@ -523,28 +621,56 @@ impl LangSpec {
             raw_val
         };
 
+        if sugar::is_sugar_spec(&merged_val) {
+            merged_val = sugar::desugar_toml(merged_val, spec_dir)?;
+        }
+
         let mut spec: LangSpec = merged_val.try_into().map_err(|e: toml::de::Error| {
             TranspileError::Spec(format!("Spec schema error in '{label}': {e}"))
         })?;
 
-        // Resolve prelude_file relative to the spec directory
+        // Resolve prelude_file and prelude_files relative to spec_dir (falling back to parent/search dirs)
+        let mut prelude_rels: Vec<String> = Vec::new();
         if let Some(rel) = &spec.emit.prelude_file {
             if !rel.is_empty() {
-                let prelude_path = spec_dir.join(rel);
-                let prelude_text = std::fs::read_to_string(&prelude_path).map_err(|e| {
-                    TranspileError::Io(format!(
-                        "Failed to read prelude_file '{}': {e}",
-                        prelude_path.display()
-                    ))
-                })?;
-                match &mut spec.emit.prelude {
-                    Some(existing) => {
-                        existing.push('\n');
-                        existing.push_str(&prelude_text);
-                    }
-                    None => {
-                        spec.emit.prelude = Some(prelude_text);
-                    }
+                prelude_rels.push(rel.clone());
+            }
+        }
+        for rel in &spec.emit.prelude_files {
+            if !rel.is_empty() {
+                prelude_rels.push(rel.clone());
+            }
+        }
+        for rel in prelude_rels {
+            let prelude_path = {
+                let direct = spec_dir.join(&rel);
+                if direct.is_file() {
+                    direct
+                } else if let Some(pd) = parent_dir.as_ref().filter(|p| p.join(&rel).is_file()) {
+                    pd.join(&rel)
+                } else if let Some(found) = spec_search_dirs()
+                    .into_iter()
+                    .map(|d| d.join(&rel))
+                    .find(|p| p.is_file())
+                {
+                    found
+                } else {
+                    direct
+                }
+            };
+            let prelude_text = std::fs::read_to_string(&prelude_path).map_err(|e| {
+                TranspileError::Io(format!(
+                    "Failed to read prelude_file '{}': {e}",
+                    prelude_path.display()
+                ))
+            })?;
+            match &mut spec.emit.prelude {
+                Some(existing) => {
+                    existing.push('\n');
+                    existing.push_str(&prelude_text);
+                }
+                None => {
+                    spec.emit.prelude = Some(prelude_text);
                 }
             }
         }
@@ -629,11 +755,11 @@ fn merge_toml_values(base: toml::Value, overlay: toml::Value) -> toml::Value {
 
 pub fn user_config_path() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(xdg).join("transrcpt").join("config.toml"));
+        return Some(PathBuf::from(xdg).join("transcrpt").join("config.toml"));
     }
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("transrcpt").join("config.toml"))
+        .map(|h| PathBuf::from(h).join(".config").join("transcrpt").join("config.toml"))
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -716,22 +842,22 @@ pub fn resolve_default_spec_for_ext(dot_ext: &str) -> Option<(String, PathBuf, L
 
 pub fn user_specs_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(xdg).join("transrcpt").join("specs"));
+        return Some(PathBuf::from(xdg).join("transcrpt").join("specs"));
     }
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("transrcpt").join("specs"))
+        .map(|h| PathBuf::from(h).join(".config").join("transcrpt").join("specs"))
 }
 
 pub fn data_specs_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(xdg).join("transrcpt").join("specs"));
+        return Some(PathBuf::from(xdg).join("transcrpt").join("specs"));
     }
     std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
         PathBuf::from(h)
             .join(".local")
             .join("share")
-            .join("transrcpt")
+            .join("transcrpt")
             .join("specs")
     })
 }
@@ -747,10 +873,12 @@ pub fn spec_search_dirs() -> Vec<PathBuf> {
         }
     };
 
-    if let Some(env_paths) = std::env::var_os("TRANSRCPT_SPECS") {
-        for part in std::env::split_paths(&env_paths) {
-            if !part.as_os_str().is_empty() {
-                push_dir(part);
+    for env_key in ["TRANSCRPT_SPECS", "TRANSRCPT_SPECS"] {
+        if let Some(env_paths) = std::env::var_os(env_key) {
+            for part in std::env::split_paths(&env_paths) {
+                if !part.as_os_str().is_empty() {
+                    push_dir(part);
+                }
             }
         }
     }
@@ -765,6 +893,13 @@ pub fn spec_search_dirs() -> Vec<PathBuf> {
     }
     if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
         push_dir(PathBuf::from(manifest_dir).join("specs"));
+    }
+    // Legacy fallback if older `~/.config/transrcpt/specs` still exists
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let legacy = PathBuf::from(home).join(".config").join("transrcpt").join("specs");
+        if legacy.is_dir() {
+            push_dir(legacy);
+        }
     }
 
     dirs
@@ -792,7 +927,7 @@ pub fn resolve_spec_path(spec_arg: &str) -> Result<PathBuf, TranspileError> {
 
     let searched: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
     Err(TranspileError::Spec(format!(
-        "Could not find spec '{spec_arg}'. Searched: {}. Run `transrcpt specs` to list available specs.",
+        "Could not find spec '{spec_arg}'. Searched: {}. Run `transcrpt specs` to list available specs.",
         searched.join(", ")
     )))
 }
@@ -828,118 +963,35 @@ pub fn discover_specs() -> Vec<(String, PathBuf, Result<LangSpec, TranspileError
 
 pub fn starter_spec_template(name: &str) -> String {
     format!(
-        r##"[meta]
+        r##"[language]
 name = "{name}"
 version = "0.1.0"
-source_ext = ".{name}"
-target_ext = ".rs"
+from = ".{name}"
+to = ".rs"
+blocks = "indent"
+comments = "#"
+target = "rust"
 description = "Custom language '{name}' transpiled to Rust"
 
-[lexer]
-# block_style: "indent" | "braces" | "keywords" | "none"
-block_style = "indent"
-indent_suppress_delimiters = [["(", ")"], ["[", "]"], ["{{", "}}"]]
-significant_newlines = true
-line_comments = ["#"]
-ident_pattern = "[A-Za-z_][A-Za-z0-9_]*"
-keywords = ["let", "print", "if", "else", "true", "false"]
-symbols = ["==", "!=", "<=", ">=", "+", "-", "*", "/", "=", "(", ")", ",", ":"]
+[precedence]
+1 = "== !="
+2 = "+ -"
+3 = "* /"
 
-[[lexer.strings]]
-kind = "STRING"
-open = "\""
-close = "\""
+[operators]
+"+"  = "($a + $b)"
+"-"  = "($a - $b)"
+"*"  = "($a * $b)"
+"/"  = "($a / $b)"
+"==" = "($a == $b)"
+"!=" = "($a != $b)"
 
-[[lexer.numbers]]
-kind = "INT"
-pattern = "\\d+"
-
-[grammar]
-entry = "program"
-
-[grammar.rules]
-program   = "stmts:stmt* EOF"
-stmt      = {{ pattern = "print_stmt | let_stmt | expr_stmt", transparent = true }}
-print_stmt = "'print' '(' args:sep(expr, ',') ')' NEWLINE"
-let_stmt  = "'let' name:IDENT '=' value:expr NEWLINE"
-expr_stmt = "expr:expr NEWLINE"
-
-paren_expr = {{ pattern = "'(' inner:expr ')'", transparent = true }}
-str_lit    = "val:STRING"
-int_lit    = "val:INT"
-bool_lit   = "val:('true' | 'false')"
-ident_expr = {{ pattern = "name:IDENT", transparent = true }}
-
-[grammar.expressions]
-rule_name = "expr"
-atoms = ["paren_expr", "str_lit", "int_lit", "bool_lit", "ident_expr"]
-prefix = [
-  {{ op = "-", prec = 80, node = "UnaryOp" }},
+[syntax]
+print_stmt = 'print($args:expr,*) => println!("${{args | map("{{:?}}") | join(" ")}}", $args);'
+let_stmt = [
+  {{ when = "new $name", define = "name", rule = "let $name:ident = $value => let mut $name = $value;" }},
+  {{ rule = "let $name:ident = $value => $name = $value;" }},
 ]
-infix = [
-  {{ op = "*",  prec = 70, assoc = "left", node = "BinOp" }},
-  {{ op = "/",  prec = 70, assoc = "left", node = "BinOp" }},
-  {{ op = "+",  prec = 60, assoc = "left", node = "BinOp" }},
-  {{ op = "-",  prec = 60, assoc = "left", node = "BinOp" }},
-  {{ op = "==", prec = 50, assoc = "left", node = "BinOp" }},
-  {{ op = "!=", prec = 50, assoc = "left", node = "BinOp" }},
-]
-
-[emit]
-scope_mode = "block"
-sections = ["declarations", "main"]
-default_section = "main"
-file_template = """#![allow(unused_variables, unused_mut, dead_code)]
-{{{{ sections.declarations }}}}
-
-fn main() {{
-{{{{ sections.main | indent(4) }}}}
-}}
-"""
-
-[emit.operators]
-"+" = "({{{{lhs}}}} + {{{{rhs}}}})"
-"-" = "({{{{lhs}}}} - {{{{rhs}}}})"
-"*" = "({{{{lhs}}}} * {{{{rhs}}}})"
-"/" = "({{{{lhs}}}} / {{{{rhs}}}})"
-"==" = "({{{{lhs}}}} == {{{{rhs}}}})"
-"!=" = "({{{{lhs}}}} != {{{{rhs}}}})"
-
-[[emit.rules.program]]
-template = "{{{{ stmts }}}}"
-
-[[emit.rules.print_stmt]]
-template = "println!(\"{{{{ args | map(\"{{:?}}\") | join(\" \") }}}}\", {{{{ args | join(\", \") }}}});"
-
-[[emit.rules.let_stmt]]
-when = "not scope.is_defined(name)"
-define = "name"
-template = "let mut {{{{ name | raw }}}} = {{{{ value }}}};"
-
-[[emit.rules.let_stmt]]
-template = "{{{{ name | raw }}}} = {{{{ value }}}};"
-
-[[emit.rules.expr_stmt]]
-template = "{{{{ expr }}}};"
-
-[[emit.rules.BinOp]]
-template = "{{{{ op | emit_op(lhs, rhs) }}}}"
-
-[[emit.rules.UnaryOp]]
-template = "(-({{{{ operand }}}}))"
-
-[[emit.rules.str_lit]]
-template = "\"{{{{ val | raw | escape_str }}}}\".to_string()"
-
-[[emit.rules.int_lit]]
-template = "{{{{ val | raw }}}}i64"
-
-[[emit.rules.bool_lit]]
-template = "{{{{ val | raw }}}}"
-
-[toolchain]
-compile = ["rustc", "--edition", "2024", "-O", "{{out}}", "-o", "{{bin}}"]
-run = ["{{bin}}"]
 "##
     )
 }
